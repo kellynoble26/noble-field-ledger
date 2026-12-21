@@ -192,7 +192,7 @@ def build_week(rows: list[dict], start: date, end: date, rates: dict) -> dict:
     for name, person_punches in people.items():
         pay_hours = round(sum(item["converted"] for item in person_punches), 1)
         weekly = convert_net_minutes(sum(item["net"] for item in person_punches))
-        rate = rate_for_week(rates.get("rates") or {}, name, start)
+        rate = rate_for_week(rates.get("rates") or {}, name, start, rates.get("aliases"))
         if rate is None:
             missing_rates.append(name)
             rate = ""
@@ -387,13 +387,13 @@ def no_fuel_stipend(name: str) -> bool:
     return "jose" in parts and "carranza" in parts
 
 
-def rate_for_week(rates: dict, name: str, week_start: date):
+def rate_for_week(rates: dict, name: str, week_start: date, aliases: dict | None = None):
     """The rate in effect on the Monday of the week. A plain number applies to every week."""
-    raw = None
-    for key, value in (rates or {}).items():
-        if str(key).casefold() == str(name).casefold():
-            raw = value
-            break
+    raw = _rate_entry(rates, name)
+    if raw in (None, ""):
+        alias = _rate_alias(aliases, name)
+        if alias:
+            raw = _rate_entry(rates, alias)
     if raw in (None, ""):
         return None
     if isinstance(raw, dict):
@@ -413,6 +413,24 @@ def rate_for_week(rates: dict, name: str, week_start: date):
                 chosen_on = stamp
         return _rate_number(chosen)
     return _rate_number(raw)
+
+
+def _rate_entry(rates: dict, name: str):
+    for key, value in (rates or {}).items():
+        if str(key).casefold() == str(name).casefold():
+            return value
+    return None
+
+
+def _rate_alias(aliases, name: str) -> str:
+    """The payroll name a ClockShark name is an alias for (payroll.json aliases)."""
+    if not isinstance(aliases, dict):
+        return ""
+    wanted = " ".join(str(name or "").replace("-", " ").split()).casefold()
+    for key, value in aliases.items():
+        if " ".join(str(key).replace("-", " ").split()).casefold() == wanted and value:
+            return str(value)
+    return ""
 
 
 def _rate_from_change(raw: dict, week_start: date):
@@ -452,6 +470,18 @@ def load_rates() -> dict:
         return {"rates": {}, "fuelStipend": {name: FUEL_AMOUNT for name in FUEL_NAMES}}
     data.setdefault("rates", {})
     data.setdefault("fuelStipend", {name: FUEL_AMOUNT for name in FUEL_NAMES})
+    # Name aliases (for example "Christian Blank" -> "Christian Ellis Blank") live in payroll.json.
+    payroll_path = data_dir() / "payroll.json"
+    if payroll_path.is_file():
+        try:
+            payroll = json.loads(payroll_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payroll = {}
+        aliases = dict(data.get("aliases") or {}) if isinstance(data.get("aliases"), dict) else {}
+        if isinstance(payroll, dict) and isinstance(payroll.get("aliases"), dict):
+            aliases.update(payroll["aliases"])
+        if aliases:
+            data["aliases"] = aliases
     return data
 
 
@@ -694,6 +724,12 @@ def _read_shift(lines: list[str], index: int, job: str) -> tuple[dict | None, in
     pending = (match.group(3) or "").strip()
     index += 1
     wrapped = _clock_suffix(pending) if pending else None
+    inline_break = ""
+    if not wrapped and pending and date_text:
+        # Weekday, date, contractor, and a shift with a break all on one line.
+        inline_break = _break_suffix(pending) or ""
+        if inline_break:
+            wrapped = (inline_break[0], "", "", "")
     if wrapped:
         lead, inn, out, total = wrapped
         index = _skip_page_break(lines, index)
@@ -706,7 +742,7 @@ def _read_shift(lines: list[str], index: int, job: str) -> tuple[dict | None, in
                 index += 1
         first, last, task = _wrapped_name(lead, continuation)
         task_bits = [task] if task else []
-        time_line = f"{inn} — — — {out} {total}"
+        time_line = inline_break[1] if inline_break else f"{inn} — — — {out} {total}"
     else:
         first, last, task_bits, time_line, index, date_text = _read_shift_body(lines, index, pending, date_text)
     if not time_line or not date_text:
@@ -812,6 +848,18 @@ def _clock_suffix(text: str) -> tuple[str, str, str, str] | None:
     if not match or not match.group("lead").strip():
         return None
     return match.group("lead").strip(), match.group("inn"), match.group("out"), match.group("total")
+
+
+def _break_suffix(text: str) -> tuple[str, str] | None:
+    """Contractor and a shift with a break, all on the weekday-and-date line."""
+    match = _WITH_BREAK.match(text.strip())
+    if not match:
+        return None
+    task = (match.group("task") or "").strip()
+    _first, last, _rest = _peel_person(task)
+    if not last or "," not in task:
+        return None
+    return task, text.strip()[len(task):].strip()
 
 
 def _wrapped_name(lead: str, continuation: str) -> tuple[str, str, str]:

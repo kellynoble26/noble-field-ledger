@@ -520,7 +520,7 @@ def write_contractor_pdfs(folder: Path, review: dict, payroll: dict) -> list[Pat
             path = folder / side / _pay_pdf_name(side, host["name"], start, end, "Pay")
             story = _pdf_heading(company, "Billing for Contractor Work", host["name"], start, end, body)
             if own["projects"] or _assurity_lines(own):
-                story.extend(_pdf_work(own, desc))
+                story.extend(_pdf_work(own, desc, extra=_salary_bonus_lines(own)))
             for helper, lines in helper_sides:
                 shown = helper["name"].split(" - paid to ")[0]
                 host_first = _pdf_person(host["name"])[1] or host["name"]
@@ -587,7 +587,15 @@ def _is_mileage(label: str) -> bool:
     return "mileage" in str(label).casefold() or "mile" in str(label).casefold()
 
 
-def _pdf_work(lines: dict, desc_style, with_assurity: bool = True) -> list:
+def _salary_bonus_lines(lines: dict) -> list[tuple[str, float, str]]:
+    """A salaried contractor's hour bonus (for example '8 hr bonus'), paid on top of the salary."""
+    return [
+        (label, amount, note) for label, amount, note in lines.get("add") or []
+        if re.fullmatch(r"\d+(\.\d+)? hr bonus", str(label).strip())
+    ]
+
+
+def _pdf_work(lines: dict, desc_style, with_assurity: bool = True, extra: list | None = None) -> list:
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus import Paragraph, Spacer
 
@@ -611,11 +619,15 @@ def _pdf_work(lines: dict, desc_style, with_assurity: bool = True) -> list:
     story.append(Spacer(1, 8))
     story.append(Paragraph(f"Subtotal: {_pdf_money(wages)}", ParagraphStyle("sub", fontName="Times-Bold", fontSize=11, leading=14)))
     deducted = 0.0
+    added = 0.0
     if with_assurity:
+        for label, amount, _note in extra or []:
+            added += float(amount)
+            story.append(Paragraph(f"{label}: {_pdf_money(float(amount))}", desc_style))
         for label, amount, note in _assurity_lines(lines):
             deducted += abs(float(amount))
             story.append(Paragraph(f"{_pdf_desc(label, note)}: {_pdf_money(-abs(float(amount)))}", desc_style))
-        total = round(wages - deducted + 1e-9, 2)
+        total = round(wages + added - deducted + 1e-9, 2)
         story.append(Paragraph(f"Total: {_pdf_money(total)}", ParagraphStyle("tot", fontName="Times-Bold", fontSize=12, leading=15)))
     return story
 
@@ -936,8 +948,8 @@ def _side_formulas(sheet, row, book_name, refs, rate_col, hours_col, add_col, de
         sheet.cell(row, rate_col, f"={quote}!{rates[0]}")
     elif len(rates) > 1:
         first = rates[0]
-        diffs = "+".join(f"({quote}!{cell}<>{quote}!{first})" for cell in rates[1:])
-        sheet.cell(row, rate_col, f'=IF({diffs}=0,{quote}!{first},"mixed")')
+        same = ",".join(f"{quote}!{cell}={quote}!{first}" for cell in rates[1:])
+        sheet.cell(row, rate_col, f'=IF(AND({same}),{quote}!{first},"mixed")')
     if refs.get("hours"):
         sheet.cell(row, hours_col, f"={quote}!{refs['hours']}")
     add_expr = _sum_expr([f"{quote}!{cell}" for cell in refs.get("adds") or []])
@@ -970,7 +982,7 @@ def _pay_groups(people: list[dict]) -> list[tuple[dict, list[dict]]]:
     for host in sorted(hosts, key=lambda person: person["name"].casefold()):
         mine = [
             helper for helper in helpers
-            if _names_match(str(helper.get("paid_through") or ""), host["name"]) and _has_pay(helper)
+            if _names_match(str(helper.get("paid_through") or ""), host["name"])
         ]
         if not _has_pay(host) and not mine:
             continue
@@ -1001,10 +1013,13 @@ def _sum_expr(cells: list[str]) -> str:
 def _hour_lines(person: dict, payroll: dict | None = None, start: date | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """Each project is converted on its own. The lines are not stretched to a week total."""
     rate = person.get("rate")
+    if person.get("flat_week"):
+        line = {"label": "Salary", "hours": float(person.get("should") or 0), "rate": rate, "note": "", "raw": ""}
+        if str(person.get("flat_company") or "GC").upper() == "WD":
+            return [], [dict(line, note="WD")], []
+        return [line], [], []
     if person.get("addon"):
         hours = float(person.get("should") or 0)
-        if not hours:
-            return [], [], []
         return [], [], [{
             "label": person["name"],
             "hours": hours,
@@ -1117,7 +1132,11 @@ def _additional_lines(person: dict, payroll: dict, start: date) -> list[tuple[st
     if person.get("piece"):
         lines.append(("Piecework", float(person["piece"]), "Piecework"))
     if person.get("additional"):
-        lines.append(("Additional pay", float(person["additional"]), "Additional pay"))
+        if person.get("salary_bonus_hours"):
+            hours = float(person["salary_bonus_hours"])
+            lines.append((f"{hours:g} hr bonus", float(person["additional"]), f"{hours:g} hr bonus"))
+        else:
+            lines.append(("Additional pay", float(person["additional"]), "Additional pay"))
     return lines
 
 
@@ -1436,7 +1455,10 @@ def _people(punches: list[dict], payroll: dict, start: date, sheet: dict[str, in
         assurity = float((payroll.get("assurity") or {}).get(name) or 0)
         bonus = _bonus(name, should, payroll)
         misc = _one_off(name, start, payroll)
-        if isinstance(flat, dict) and flat.get("hours"):
+        additional = 0.0
+        salary_bonus_hours = 0.0
+        is_flat = isinstance(flat, dict) and bool(flat.get("hours"))
+        if is_flat:
             should = float(flat["hours"])
             calculated = should
             company = str(flat.get("company") or "GC").upper()
@@ -1445,6 +1467,9 @@ def _people(punches: list[dict], payroll: dict, start: date, sheet: dict[str, in
                 wages = q2(should * rate)
                 wd_wages, gc_wages = _split_wages(wd_h, gc_h, rate, wages)
             bonus = _bonus(name, should, payroll)
+            salary_bonus_hours = _hour_bonus_hours(paid)
+            if salary_bonus_hours and rate is not None:
+                additional = q2(salary_bonus_hours * rate)
         person = {
             "name": name,
             "paid": wages is not None or bonus or fuel or mileage_pay or piece or misc,
@@ -1467,12 +1492,17 @@ def _people(punches: list[dict], payroll: dict, start: date, sheet: dict[str, in
             "mileage": mileage_pay,
             "bonus": bonus,
             "piece": piece,
-            "additional": 0.0,
+            "additional": additional,
             "addon": False,
             "paid_through": "",
             "punches": items,
             "job_minutes": sum(item["minutes"] for item in items),
         }
+        if is_flat:
+            person["flat_week"] = True
+            person["flat_company"] = str(flat.get("company") or "GC").upper()
+            person["salary_bonus_hours"] = salary_bonus_hours
+            person["paid"] = bool(person["paid"] or additional)
         people.append(person)
         gap = _timesheet_gap(name, person["job_minutes"], sheet, skipped)
         if gap:
@@ -1508,8 +1538,38 @@ def _people(punches: list[dict], payroll: dict, start: date, sheet: dict[str, in
                 continue
             people.append(_no_hours(name, bonus_amount))
     people.sort(key=lambda person: (person["addon"], person["name"]))
+    people = _helpers_under_host(people)
     aside = sorted(aside, key=lambda item: item["name"])
     return people, aside, missing, flags
+
+
+def _helpers_under_host(people: list[dict]) -> list[dict]:
+    """Esias and Paulina (Exceptional Cleaning) are listed directly under Angel Soto Moya, even at 0 hours."""
+    helpers = [person for person in people if person.get("addon")]
+    if not helpers:
+        return people
+    ordered: list[dict] = []
+    placed: set[int] = set()
+    for person in people:
+        if person.get("addon"):
+            continue
+        ordered.append(person)
+        mine = [
+            helper for helper in helpers
+            if id(helper) not in placed and _names_match(str(helper.get("paid_through") or ""), person["name"])
+        ]
+        mine.sort(key=_helper_sort)
+        for helper in mine:
+            ordered.append(helper)
+            placed.add(id(helper))
+    ordered.extend(helper for helper in helpers if id(helper) not in placed)
+    return ordered
+
+
+def _helper_sort(helper: dict) -> tuple:
+    tokens = _name_tokens(helper.get("name") or "")
+    rank = 0 if tokens & {"esias", "isaias"} else (1 if "paulina" in tokens else 2)
+    return (rank, str(helper.get("name") or "").casefold())
 
 
 def _flat_for(name: str, payroll: dict) -> dict | None:
@@ -1567,7 +1627,26 @@ def _flat_person(name: str, flat: dict, payroll: dict, rates: dict, start: date,
         "paid_through": "",
         "punches": [],
         "job_minutes": 0,
+        "flat_week": True,
+        "flat_company": company,
+        "salary_bonus_hours": 0.0,
     }
+
+
+_HOUR_BONUS = re.compile(r"\bbonus\b", re.I)
+
+
+def _is_hour_bonus(punch: dict) -> bool:
+    return bool(_HOUR_BONUS.search(f"{punch.get('note') or ''} {punch.get('task') or ''}"))
+
+
+def _hour_bonus_hours(paid: list[dict]) -> float:
+    """Hours on a salaried contractor's bonus punches (for example '8HR BONUS'), paid on top of salary."""
+    by_job: dict[str, int] = defaultdict(int)
+    for punch in paid:
+        if _is_hour_bonus(punch):
+            by_job[punch.get("job") or ""] += int(punch.get("minutes") or 0)
+    return round(sum(tenth_once(minutes) for minutes in by_job.values()), 1)
 
 
 def _split_wages(wd_h, gc_h, rate, wages):
@@ -1928,6 +2007,7 @@ def _companies(people: list[dict]) -> dict:
             ("mileage", "mileage"),
             ("bonus", "thanksgiving"),
             ("piece", "piece"),
+            ("additional", "additional"),
             ("assurity", "assurity"),
         ):
             amount = person[field] or 0

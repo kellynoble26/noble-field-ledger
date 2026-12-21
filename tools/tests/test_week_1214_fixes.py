@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Fixes for the 12/14-12/20 pay week (12/21/2026)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from payroll import clockshark
+from payroll.clockshark import build_week, parse_job_detail, rate_for_week
+from payroll.clockshark_download import _rows_to_csv
+
+NOW = datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc)
+START, END = date(2026, 12, 14), date(2026, 12, 20)
+
+# Weekday, date, contractor and a shift with a break all on one line (Marco, Fri 12/18).
+_INLINE_BREAK = """
+Job Detail Report
+Date Range: Monday, December 14, 2026 - Sunday, December 20, 2026
+Noble Warehouse
+Date Employee Task In Start Break End Break Break Total Out Total
+Thu
+12/17/2026
+Garcia, Marco
+General labor 6:10 AM — — — 7:38 AM 1:29
+Daily Total 1:29
+Fri 12/18/2026 Garcia, Marco General labor 6:04 AM 12:30 PM 3:15 PM 2:45 3:23 PM 6:34
+Notes: REMOVED TIME FOR LUNCHEON
+Fri 12/18/2026 Meske,
+Robert
+General labor 7:05 AM — — — 12:05 PM 5:00
+"""
+
+_SALARY_BONUS = """
+Job Detail Report
+Date Range: Monday, December 14, 2026 - Sunday, December 20, 2026
+Az 85040
+Date Employee Task In Start Break End Break Break Total Out Total
+Sat
+12/19/2026
+Blank,
+Christian
+Other 7:00 AM — — — 3:00 PM 8:00
+Notes: 8HR BONUS
+"""
+
+_TWO_PROJECTS = """
+Job Detail Report
+Date Range: Monday, December 14, 2026 - Sunday, December 20, 2026
+Job A
+Date Employee Task In Start Break End Break Break Total Out Total
+Mon
+12/14/2026
+Orona, Joe Hang 8:00 AM — — — 4:00 PM 8:00
+Notes:
+Daily Total 8:00
+Grand Total 8:00
+Customer: Job B
+Date Employee Task In Start Break End Break Break Total Out Total
+Tue
+12/15/2026
+Orona, Joe Hang 8:00 AM — — — 4:00 PM 8:00
+Notes:
+Daily Total 8:00
+Grand Total 8:00
+Customer: Host Job
+Date Employee Task In Start Break End Break Break Total Out Total
+Mon
+12/14/2026
+Soto Moya,
+Angel
+Hang 8:00 AM — — — 4:00 PM 8:00
+Notes: esias same time
+Daily Total 8:00
+Grand Total 8:00
+Customer: Later Job
+Date Employee Task In Start Break End Break Break Total Out Total
+Wed
+12/16/2026
+Zane,
+Tony
+Hang 8:00 AM — — — 4:00 PM 8:00
+Notes:
+Daily Total 8:00
+Grand Total 8:00
+"""
+
+
+def _payroll() -> dict:
+    return {
+        "rates": {},
+        "assurity": {},
+        "fuelStipend": {},
+        "mileageRates": {"companyTruck": 0.6, "personalTruck": 0.76, "odometerCompanyMiles": 300000},
+        "mileage": {"companyTruck": [], "odometerRule": []},
+        "alwaysWd": [],
+        "flatWeek": {},
+        "addOns": [],
+        "weeklyBonus": {"label": "Sample bonus", "amount": 0, "includeNoHours": []},
+        "oneOff": [],
+        "aliases": {},
+    }
+
+
+class InlineBreakRowTest(unittest.TestCase):
+    def test_weekday_date_and_break_on_one_line_is_kept(self):
+        rows = parse_job_detail(_INLINE_BREAK)
+        marco = [row for row in rows if "Marco" in json.dumps(row)]
+        self.assertEqual(len(marco), 2, rows)
+        friday = [row for row in marco if "12/18" in json.dumps(row)]
+        self.assertEqual(len(friday), 1, rows)
+        self.assertEqual(int(friday[0]["MinutesTotal"]) - int(friday[0]["MinutesBreak"]), 394)
+        robert = [row for row in rows if "Robert" in json.dumps(row)]
+        self.assertEqual(len(robert), 1, rows)
+
+
+class SalaryBonusTest(unittest.TestCase):
+    def _review(self):
+        from payroll.field_ledger import build_review
+
+        payroll = _payroll()
+        payroll["rates"] = {"Christian Ellis Blank": 43.75}
+        payroll["flatWeek"] = {"Christian Ellis Blank": {"hours": 40, "company": "GC"}}
+        payroll["aliases"] = {"Christian Blank": "Christian Ellis Blank", "Blank, Christian": "Christian Ellis Blank"}
+        return build_review(_SALARY_BONUS, "", payroll, START, END), payroll
+
+    def test_salary_plus_eight_hour_bonus(self):
+        review, _payroll_data = self._review()
+        person = next(p for p in review["people"] if p["name"] == "Christian Ellis Blank")
+        self.assertEqual(person["should"], 40)
+        self.assertEqual(person["wages"], 1750)
+        self.assertEqual(person["additional"], 350)
+
+    def test_pay_pdf_shows_salary_bonus_and_total(self):
+        from pypdf import PdfReader
+
+        from payroll.field_ledger import write_contractor_pdfs
+
+        review, payroll = self._review()
+        folder = Path(tempfile.mkdtemp())
+        paths = write_contractor_pdfs(folder, review, payroll)
+        pdf = next(p for p in paths if "Blank, Christian" in p.name)
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(pdf).pages)
+        self.assertIn("Salary", text)
+        self.assertIn("$1,750.00", text)
+        self.assertIn("8 hr bonus: $350.00", text)
+        self.assertIn("Total: $2,100.00", text)
+
+    def test_payment_summary_has_salary_and_bonus(self):
+        from openpyxl import load_workbook
+
+        from payroll.field_ledger import write_field_review
+
+        _review, payroll = self._review()
+        folder = Path(tempfile.mkdtemp())
+        _path, stats = write_field_review(folder, _SALARY_BONUS, "", payroll, START, END, NOW)
+        book = load_workbook(stats["payment_summary"])
+        sheet = book["GC Breakdown"]
+        values = [cell for row in sheet.iter_rows(values_only=True) for cell in row if cell is not None]
+        self.assertIn("Salary", [str(v).strip() for v in values])
+        self.assertTrue(any("8 hr bonus" in str(v) for v in values), values)
+
+
+class HelpersUnderHostTest(unittest.TestCase):
+    def test_helpers_are_listed_under_angel_even_at_zero_hours(self):
+        from payroll.field_ledger import build_review
+
+        payroll = _payroll()
+        payroll["rates"] = {"Angel Soto Moya": 42, "Tony Zane": 28}
+        payroll["addOns"] = [
+            {"memo": "Esias", "paidThrough": "Angel Soto Moya", "rate": 15, "noteMatch": "esias"},
+            {"memo": "Exceptional Cleaning — Paulina", "paidThrough": "Angel Soto Moya", "rate": 35,
+             "cleaningRate": 35, "otherRate": 20, "noteMatch": "paulina"},
+        ]
+        review = build_review(_TWO_PROJECTS, "", payroll, START, END)
+        names = [p["name"] for p in review["people"]]
+        angel = names.index("Angel Soto Moya")
+        self.assertIn("esias", names[angel + 1].casefold(), names)
+        self.assertIn("paulina", names[angel + 2].casefold(), names)
+        paulina = review["people"][angel + 2]
+        self.assertEqual(float(paulina.get("should") or 0), 0.0)
+
+
+class RateFormulaTest(unittest.TestCase):
+    def test_two_project_lines_use_and_not_equals_zero(self):
+        from openpyxl import load_workbook
+
+        from payroll.field_ledger import write_field_review
+
+        payroll = _payroll()
+        payroll["rates"] = {"Joe Orona": 32, "Angel Soto Moya": 42, "Tony Zane": 28}
+        folder = Path(tempfile.mkdtemp())
+        _path, stats = write_field_review(folder, _TWO_PROJECTS, "", payroll, START, END, NOW)
+        book = load_workbook(stats["payment_summary"])
+        sheet = book["Payment Report"]
+        formulas = []
+        for row in sheet.iter_rows():
+            if row[0].value == "Joe Orona":
+                formulas.append(str(row[1].value))
+        self.assertEqual(len(formulas), 1)
+        self.assertIn("AND(", formulas[0])
+        self.assertNotIn("<>", formulas[0])
+
+
+class TimeReportAliasRateTest(unittest.TestCase):
+    def test_christian_blank_uses_christian_ellis_blank_rate(self):
+        table = {"rates": {"Christian Ellis Blank": 43.75}}
+        aliases = {"Christian Blank": "Christian Ellis Blank"}
+        self.assertEqual(rate_for_week(table["rates"], "Christian Blank", START, aliases), 43.75)
+        self.assertIsNone(rate_for_week(table["rates"], "Christian Blank", START))
+
+    def test_load_rates_reads_aliases_from_payroll_json(self):
+        home = Path(tempfile.mkdtemp())
+        (home / "rates.json").write_text(json.dumps({"rates": {"Christian Ellis Blank": 43.75}}))
+        (home / "payroll.json").write_text(json.dumps({"aliases": {"Christian Blank": "Christian Ellis Blank"}}))
+        old = os.environ.get("NOBLE_MGR_HOME")
+        os.environ["NOBLE_MGR_HOME"] = str(home)
+        try:
+            loaded = clockshark.load_rates()
+            rows = parse_job_detail(_SALARY_BONUS)
+            built = build_week(clockshark.parse_export(_rows_to_csv(rows)), START, END, loaded)
+        finally:
+            if old is None:
+                os.environ.pop("NOBLE_MGR_HOME", None)
+            else:
+                os.environ["NOBLE_MGR_HOME"] = old
+        self.assertEqual(built["missingRates"], [])
+        christian = next(r for r in built["summary"] if r["name"] == "Christian Blank")
+        self.assertEqual(christian["rate"], 43.75)
+
+
+if __name__ == "__main__":
+    unittest.main()
