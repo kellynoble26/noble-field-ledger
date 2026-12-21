@@ -481,3 +481,40 @@ class WeeklyTotalConversionTest(unittest.TestCase):
                 subs = re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M)
                 pdf_total += sum(_amount(t) for t in subs[1:])
         self.assertAlmostEqual(pdf_total, week_net, places=2)
+
+
+WITH_BONUS_ORDER = [
+    "Contractor", "Raw", "Bonus hrs", "Total hrs", "Converted", "Rate", "GC hours", "GC wages",
+    "WD hours", "WD wages", "Wages", "Assurity", "Subtotal", "Weekly fuel bonus", "Misc. Reimb.",
+    "Mileage", "Piecework", "Additional lines", "Misc deduction", "Net payable",
+]
+NO_BONUS_ORDER = [h for h in WITH_BONUS_ORDER if h not in ("Bonus hrs", "Total hrs")]
+
+
+class ColumnOrderTest(unittest.TestCase):
+    def _rows(self, with_bonus: bool) -> list[list[str]]:
+        from payroll.field_ledger import write_field_review
+
+        folder = Path(tempfile.mkdtemp())
+        path, _stats = write_field_review(folder, _bonus_week(with_bonus), "", _bonus_payroll(), START, END, NOW)
+        return _table_rows(path.read_text(encoding="utf-8"))
+
+    def _check_alignment(self, rows: list[list[str]], order: list[str]) -> None:
+        self.assertEqual(rows[0], order)
+        col = {name: i for i, name in enumerate(order)}
+        for row in rows[1:]:
+            self.assertEqual(len(row), len(order), row)
+        marco = next(r for r in rows if r[0] == "Marco Garcia")
+        self.assertEqual(marco[col["Rate"]], "$25.00")
+        self.assertEqual(marco[col["GC hours"]], marco[col["Converted"]])
+        self.assertEqual(marco[col["GC wages"]], marco[col["Wages"]])
+        self.assertEqual(marco[col["WD hours"]], "0.0")
+
+    def test_column_order_with_bonus_hours(self):
+        rows = self._rows(True)
+        self._check_alignment(rows, WITH_BONUS_ORDER)
+        marco = next(r for r in rows if r[0] == "Marco Garcia")
+        self.assertEqual(marco[1:6], ["16:00", "8:00", "24:00", "24.0", "$25.00"])
+
+    def test_column_order_without_bonus_hours(self):
+        self._check_alignment(self._rows(False), NO_BONUS_ORDER)

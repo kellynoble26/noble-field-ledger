@@ -2156,8 +2156,8 @@ def _contractor_table(people: list[dict], summary: dict) -> str:
     if show_hours_bonus:
         headers.extend(["Bonus hrs", "Total hrs"])
     headers.extend([
-        "Converted", "WD hours", "WD wages",
-        "GC hours", "GC wages", "Rate", "Wages", "Assurity", "Subtotal", "Weekly fuel bonus",
+        "Converted", "Rate", "GC hours", "GC wages",
+        "WD hours", "WD wages", "Wages", "Assurity", "Subtotal", "Weekly fuel bonus",
         "Misc. Reimb.", "Mileage",
     ])
     if show:
@@ -2177,11 +2177,11 @@ def _contractor_table(people: list[dict], summary: dict) -> str:
             values.append(person.get("total_raw") or person["raw"])
         values.extend([
             f"{person['should']:.1f}",
-            f"{person['wd']:.1f}",
-            money(person["wd_wages"]),
+            "—" if person["rate"] is None else money(person["rate"]),
             f"{person['gc']:.1f}",
             money(person["gc_wages"]),
-            "—" if person["rate"] is None else money(person["rate"]),
+            f"{person['wd']:.1f}",
+            money(person["wd_wages"]),
             money(person["wages"]),
             deduction(person["assurity"]),
             money(subtotal),
