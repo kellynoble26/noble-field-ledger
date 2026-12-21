@@ -105,7 +105,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Dry run", text)
         self.assertIn("Nobody was paid", text)
-        self.assertEqual(hashlib.sha256(INDEX.read_bytes()).hexdigest(), INDEX_HASH)
+        self.assertEqual(hashlib.sha256(INDEX.read_bytes().replace(b"\r", b"")).hexdigest(), INDEX_HASH)
         self.assertEqual(hashlib.sha256(NOJEKYLL.read_bytes()).hexdigest(), NOJEKYLL_HASH)
 
 
@@ -181,7 +181,7 @@ class SealTest(unittest.TestCase):
         self.assertEqual(sealed_index_path(), INDEX)
         self.assertTrue(INDEX.is_file())
         self.assertTrue(NOJEKYLL.is_file())
-        self.assertEqual(hashlib.sha256(INDEX.read_bytes()).hexdigest(), INDEX_HASH)
+        self.assertEqual(hashlib.sha256(INDEX.read_bytes().replace(b"\r", b"")).hexdigest(), INDEX_HASH)
         self.assertEqual(hashlib.sha256(NOJEKYLL.read_bytes()).hexdigest(), NOJEKYLL_HASH)
 
     def test_seal_round_trip_does_not_touch_the_live_page(self):

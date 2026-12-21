@@ -1072,7 +1072,7 @@ Hang
         }
         gc_lines, wd_lines, _extra = _hour_lines(person, {"rates": {"Ada Sample": 1}}, date(2026, 12, 7))
         by_job = {line["label"]: line["hours"] for line in gc_lines}
-        self.assertEqual(by_job["Long job"], 32.0)
+        self.assertEqual(by_job["Long job"], 32.1)  # weekly total 32:08 -> 32.1 (Kelly 12/21)
         self.assertEqual(by_job["Short job"], 0.0)
         self.assertEqual(wd_lines, [])
 
@@ -1097,7 +1097,7 @@ Hang
         }
         _gc, wd, _extra = _hour_lines(person, {"rates": {}}, monday)
         by_job = {line["label"]: line["hours"] for line in wd}
-        self.assertEqual(by_job["26-WD Sample Job"], 1.5)
+        self.assertEqual(by_job["26-WD Sample Job"], 1.8)  # lines add up to the weekly converted WD total 2.0 (Kelly 12/21)
         self.assertEqual(by_job["Noble W&D shop time"], 0.2)
         self.assertNotIn("Noble W&D", by_job)
         self.assertNotIn("Noble Windows & Doors", by_job)

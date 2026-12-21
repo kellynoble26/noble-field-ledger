@@ -422,6 +422,8 @@ def _place_pdf(folder: Path, name: str, content: bytes, source: str) -> Path:
 
 def _office_report_dir(config: AppConfig) -> Path | None:
     """OneDrive report folder on the office PC. Tests on this machine keep the local folder."""
+    if os.environ.get("NOBLE_MGR_HOME"):
+        return None
     folder = Path(config.clockshark_report_dir)
     if blocked_google_drive(folder):
         return None

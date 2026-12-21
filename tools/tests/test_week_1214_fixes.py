@@ -353,3 +353,131 @@ class BonusHoursColumnTest(unittest.TestCase):
         self.assertTrue(_is_hour_bonus({"note": "", "task": "Bonus", "job": ""}))
         self.assertTrue(_is_hour_bonus({"note": "", "task": "", "job": "Noble: 8 hr bonus"}))
         self.assertFalse(_is_hour_bonus({"note": "", "task": "General labor", "job": "Noble Warehouse"}))
+
+
+
+def _summary_rows(page: str) -> dict[str, list[str]]:
+    import html as html_mod
+    import re
+
+    table = re.findall(r"<table.*?</table>", page, re.S)[0]
+    rows = {}
+    for tr in re.findall(r"<tr.*?</tr>", table, re.S):
+        cells = [
+            html_mod.unescape(re.sub("<[^>]+>", "", cell)).strip()
+            for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)
+        ]
+        rows[cells[0]] = cells
+    return rows
+
+
+def _amount(text: str) -> float:
+    text = text.replace("$", "").replace(",", "").strip()
+    return float(text) if text and text != "\u2014" else 0.0
+
+
+class CompanySummaryBalanceTest(unittest.TestCase):
+    def test_assurity_side_follows_hours(self):
+        from payroll.field_ledger import _assurity_side
+
+        daniel = {"assurity": 60.39, "wd": 24.8, "gc": 21.5, "wd_wages": 1116.0, "gc_wages": 967.5}
+        jacob = {"assurity": 47.29, "wd": 13.9, "gc": 34.7, "wd_wages": 389.2, "gc_wages": 971.6}
+        eric = {"assurity": 48.31, "wd": 53.7, "gc": 0.0, "wd_wages": 2148.0, "gc_wages": 0.0}
+        andy = {"assurity": 60.49, "wd": 0.0, "gc": 43.0, "wd_wages": 0.0, "gc_wages": 1204.0}
+        self.assertEqual(_assurity_side(daniel, True, 967.5), "WD")
+        self.assertEqual(_assurity_side(jacob, True, 971.6), "GC")
+        self.assertEqual(_assurity_side(eric, False, 0.0), "WD")
+        self.assertEqual(_assurity_side(andy, True, 1204.0), "GC")
+        # Fallback: the side with more hours cannot cover it, so the other side takes it.
+        small_wd = {"assurity": 50.0, "wd": 2.0, "gc": 1.0, "wd_wages": 36.0, "gc_wages": 60.0}
+        self.assertEqual(_assurity_side(small_wd, True, 60.0), "GC")
+        # Neither side covers it: it still stays on the side with more hours, never dropped.
+        neither = {"assurity": 500.0, "wd": 2.0, "gc": 1.0, "wd_wages": 36.0, "gc_wages": 18.0}
+        self.assertEqual(_assurity_side(neither, True, 18.0), "WD")
+
+    def test_gc_plus_wd_equals_week_including_esias_and_assurity(self):
+        jd = Path("/workspace/cs1221/jd215.txt")
+        ts = Path("/workspace/cs1221/ts215.txt")
+        data = Path("/workspace/eve63/data")
+        if not (jd.is_file() and data.is_dir()):
+            self.skipTest("12/14-12/20 sample reports are not on this machine")
+        from payroll.field_ledger import load_payroll, write_field_review
+
+        folder = Path(tempfile.mkdtemp())
+        path, stats = write_field_review(
+            folder, jd.read_text(), ts.read_text() if ts.is_file() else "", load_payroll(data), START, END, NOW
+        )
+        rows = _summary_rows(path.read_text(encoding="utf-8"))
+        header = rows["Company"]
+        for index in range(1, len(header)):
+            gc, wd, week = (_amount(rows[name][index]) for name in ("GC", "WD", "Week"))
+            self.assertAlmostEqual(gc + wd, week, places=2, msg=header[index])
+        esias_hours = 27.0
+        self.assertGreaterEqual(_amount(rows["GC"][header.index("Hours")]), esias_hours)
+
+
+class WeeklyTotalConversionTest(unittest.TestCase):
+    def test_reports_agree_to_the_penny(self):
+        jd = Path("/workspace/cs1221/jd215.txt")
+        ts = Path("/workspace/cs1221/ts215.txt")
+        data = Path("/workspace/eve63/data")
+        if not (jd.is_file() and data.is_dir()):
+            self.skipTest("12/14-12/20 sample reports are not on this machine")
+        import shutil
+        import subprocess
+
+        from openpyxl import load_workbook
+        from pypdf import PdfReader
+
+        from payroll.field_ledger import load_payroll, write_field_review
+
+        folder = Path(tempfile.mkdtemp())
+        path, stats = write_field_review(
+            folder, jd.read_text(), ts.read_text() if ts.is_file() else "", load_payroll(data), START, END, NOW
+        )
+        rows = _summary_rows(path.read_text(encoding="utf-8"))
+        header = rows["Company"]
+        net_col = header.index("Net payable")
+        week_net = _amount(rows["Week"][net_col])
+
+        book_path = Path(stats["payment_summary"])
+        soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        if soffice:
+            out = Path(tempfile.mkdtemp())
+            subprocess.run([soffice, "--headless", "--convert-to", "xlsx", "--outdir", str(out), str(book_path)],
+                           check=True, capture_output=True)
+            book_path = next(out.glob("*.xlsx"))
+        book = load_workbook(book_path, data_only=bool(soffice))
+        sheet = book["Payment Report"]
+        total_row = next(r for r in range(1, sheet.max_row + 1) if sheet.cell(r, 1).value == "GC TOTAL")
+        if soffice:
+            excel_net = float(sheet.cell(total_row, 7).value) + float(sheet.cell(total_row, 12).value)
+            self.assertAlmostEqual(excel_net, week_net, places=2)
+            self.assertAlmostEqual(float(sheet.cell(total_row, 7).value), _amount(rows["GC"][net_col]), places=2)
+            self.assertAlmostEqual(float(sheet.cell(total_row, 12).value), _amount(rows["WD"][net_col]), places=2)
+
+        pdf_total = 0.0
+        import re
+
+        for pdf in sorted(folder.rglob("*.pdf")):
+            text = "\n".join(page.extract_text() or "" for page in PdfReader(pdf).pages)
+            if "Mileage Reimbursement" in text:
+                amounts = re.findall(r"\$[\d,]+\.\d\d", text)
+                pdf_total += _amount(amounts[-1])
+                continue
+            if "Fuel Bonus" in text:
+                amounts = re.findall(r"\$[\d,]+\.\d\d", text)
+                pdf_total += _amount(amounts[-1])
+                continue
+            for match in re.findall(r"(?:Total|Subtotal):\s*\$([\d,]+\.\d\d)", text):
+                pass
+            totals = re.findall(r"^Total:\s*\$([\d,]+\.\d\d)", text, re.M)
+            if totals:
+                pdf_total += sum(_amount(t) for t in totals)
+            else:
+                pdf_total += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M))
+            # Helper tables on the host PDF have a Subtotal but the host Total excludes them.
+            if "Helper" in text and totals:
+                subs = re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M)
+                pdf_total += sum(_amount(t) for t in subs[1:])
+        self.assertAlmostEqual(pdf_total, week_net, places=2)

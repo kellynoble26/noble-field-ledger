@@ -375,7 +375,7 @@ def _fuel_for(name: str, payroll: dict) -> float:
 
 
 def write_payment_summary(path: Path, review: dict, payroll: dict, *, published: bool = False) -> None:
-    """Three-tab week summary. Each project is converted on its own. GC and WD are not added together."""
+    """Three-tab week summary. Each contractor's weekly total is converted once. GC and WD are not added together."""
     review = dict(review)
     review["published_summary"] = published
     from openpyxl import Workbook
@@ -463,6 +463,8 @@ def _one_block(person: dict, payroll: dict, start: date, host_name: str) -> dict
         label = f"{person['name']} - paid to {_say_contractor(host_name)}"
     gc_cost = round(sum(line["hours"] * line["rate"] for line in gc if line.get("rate") is not None) + 1e-9, 2)
     side = _assurity_side(person, bool(gc), gc_cost)
+    if side and not (gc if side == "GC" else wd) and (gc or wd):
+        side = "WD" if gc else "GC"
     fuel_side = "GC" if gc else ("WD" if wd else "")
     additions = {"GC": [], "WD": []}
     for label_text, amount, note in _additional_lines(person, payroll, start):
@@ -778,14 +780,27 @@ def _pdf_person(name: str) -> tuple[str, str]:
 
 
 def _assurity_side(person: dict, has_gc: bool, gc_cost: float) -> str | None:
+    """Kelly's rule: more WD hours than GC hours -> WD; otherwise GC. Never dropped; if the chosen side cannot cover it, the other side."""
     amount = float(person.get("assurity") or 0)
     if not amount:
         return None
-    if not has_gc:
-        return "WD"
-    if gc_cost + 0.001 >= amount:
-        return "GC"
-    return "WD"
+    wd_h = float(person.get("wd") or 0)
+    gc_h = float(person.get("gc") or 0)
+    wd_wages = float(person.get("wd_wages") or 0)
+    gc_wages = float(person.get("gc_wages") or 0)
+    if not wd_h and not gc_h:
+        return "GC" if has_gc else "WD"
+    if wd_h > gc_h:
+        first, second = "WD", "GC"
+    else:
+        first, second = "GC", "WD"
+    cover = {"WD": wd_wages, "GC": gc_wages}
+    hours = {"WD": wd_h, "GC": gc_h}
+    if hours[first] and cover[first] + 0.001 >= amount:
+        return first
+    if hours[second] and cover[second] + 0.001 >= amount:
+        return second
+    return first if hours[first] else second
 
 
 def _write_breakdown(sheet, company: str, blocks: list[dict]) -> list[dict]:
@@ -931,8 +946,8 @@ def _write_payment_report(sheet, review: dict, blocks: list[dict], gc_refs: list
     sheet.cell(
         row,
         1,
-        "Hours: each project line's raw time is converted on the tenths table by itself. "
-        "A contractor's hours are the sum of those project lines. GC hours and WD hours are not added together.",
+        "Hours: each contractor's weekly total is converted once on the tenths table. "
+        "Project lines add up to that weekly converted total. GC hours and WD hours are not added together.",
     )
     if block_missing := [block["name"] for block in blocks if block.get("missing")]:
         row += 1
@@ -1096,6 +1111,11 @@ def _converted_lines(minutes_by_key: dict, target, rate, note: str = "") -> list
             "raw": f"{hmm(minutes)} raw",
         })
     target_hours = round(float(target or 0), 1)
+    if lines and target_hours:
+        drift = round(target_hours - sum(float(line["hours"]) for line in lines), 1)
+        if drift:
+            largest = max(lines, key=lambda line: float(line["hours"]))
+            largest["hours"] = round(float(largest["hours"]) + drift, 1)
     if not lines and target_hours:
         lines.append({
             "label": "Flat week",
@@ -1144,14 +1164,8 @@ def _deduction_lines(person: dict, payroll: dict) -> list[tuple[str, float, str]
     amount = float(person.get("assurity") or 0)
     if not amount:
         return []
-    gc_hours = float(person.get("gc") or 0)
-    gc_wages = float(person.get("gc_wages") or 0)
-    if not gc_hours:
-        where = "from WD"
-    elif gc_wages + 0.001 >= amount:
-        where = "from GC"
-    else:
-        where = "GC wages do not cover it. NEEDS_KELLY"
+    side = _assurity_side(person, bool(person.get("gc")), float(person.get("gc_wages") or 0))
+    where = "from WD" if side == "WD" else "from GC"
     note = str((payroll.get("assurityNotes") or {}).get(person["name"]) or "").strip()
     if note and not re.search(r"\d{5,}", note):
         where = f"{where}. {note}"
@@ -1990,7 +2004,12 @@ def _companies(people: list[dict]) -> dict:
     for person in people:
         person["net"] = _net(person)
         if person["addon"]:
-            rows["Week"]["additional"] = q2(rows["Week"]["additional"] + (person["wages"] or 0))
+            # Esias and Paulina are paid through Angel Soto Moya for GC work: count them in GC.
+            helper_hours = float(person["should"] or 0)
+            helper_wages = float(person["wages"] or 0)
+            rows["GC"]["hours"] = round(rows["GC"]["hours"] + helper_hours, 1)
+            rows["GC"]["wages"] = q2(rows["GC"]["wages"] + helper_wages)
+            rows["Week"]["wages"] = q2(rows["Week"]["wages"] + helper_wages)
             person["side"] = None
             continue
         if person["missing_rate"] or person["wages"] is None and not person["should"]:
@@ -2007,6 +2026,10 @@ def _companies(people: list[dict]) -> dict:
         rows["GC"]["wages"] = q2(rows["GC"]["wages"] + (person["gc_wages"] or 0))
         rows["Week"]["wages"] = q2(rows["Week"]["wages"] + (person["wages"] or 0))
         target = rows[side] if side else None
+        mixed_side = None
+        if not side and (person["wd"] or person["gc"]):
+            mixed_side = "WD" if float(person["wd"] or 0) > float(person["gc"] or 0) else "GC"
+        assurity_side = _assurity_side(person, bool(person["gc"]), float(person.get("gc_wages") or 0))
         for field, week_field in (
             ("fuel", "fuel"),
             ("misc", "misc"),
@@ -2018,8 +2041,14 @@ def _companies(people: list[dict]) -> dict:
         ):
             amount = person[field] or 0
             rows["Week"][week_field] = q2(rows["Week"][week_field] + amount)
+            if field == "assurity":
+                if assurity_side:
+                    rows[assurity_side][week_field] = q2(rows[assurity_side][week_field] + amount)
+                continue
             if target:
                 target[week_field] = q2(target[week_field] + amount)
+            elif mixed_side:
+                rows[mixed_side][week_field] = q2(rows[mixed_side][week_field] + amount)
             elif amount:
                 named.append(person["name"])
         if person["wd"] and person["gc"]:
