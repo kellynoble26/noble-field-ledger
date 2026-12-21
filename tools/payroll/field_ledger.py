@@ -1867,6 +1867,21 @@ def _helper_row(name: str, spec: dict, punches: list[dict], rate: float, rate_no
     minutes = sum(punch["minutes"] for punch in punches)
     hours = tenth_once(minutes) if punches else 0.0
     wages = q2(hours * rate) if punches and rate else 0.0
+    wd_min = sum(punch["minutes"] for punch in punches if punch.get("bucket") == "WD")
+    gc_min = minutes - wd_min
+    wd_h = tenth_once(wd_min) if wd_min else 0.0
+    gc_h = tenth_once(gc_min) if gc_min else 0.0
+    if punches and abs((wd_h + gc_h) - hours) > 0.05:
+        if wd_min >= gc_min:
+            wd_h = round(hours - gc_h, 1)
+        else:
+            gc_h = round(hours - wd_h, 1)
+    row_wages = wages if punches else 0.0
+    wd_wages, gc_wages = _split_wages(wd_h, gc_h, rate if punches else None, row_wages)
+    if wd_wages is None:
+        wd_wages = 0.0
+    if gc_wages is None:
+        gc_wages = 0.0
     return {
         "name": name,
         "paid": bool(punches),
@@ -1876,10 +1891,10 @@ def _helper_row(name: str, spec: dict, punches: list[dict], rate: float, rate_no
         "calculated": hours,
         "should": hours,
         "difference": 0.0,
-        "wd": 0.0,
-        "gc": 0.0,
-        "wd_wages": 0.0,
-        "gc_wages": 0.0,
+        "wd": wd_h,
+        "gc": gc_h,
+        "wd_wages": wd_wages,
+        "gc_wages": gc_wages,
         "rate": rate if punches else None,
         "wages": wages if punches else 0.0,
         "assurity": 0.0,
@@ -1921,9 +1936,9 @@ def _legacy_addon(spec: dict, punches: list[dict]) -> dict:
         "should": hours,
         "difference": 0.0,
         "wd": 0.0,
-        "gc": 0.0,
+        "gc": hours,
         "wd_wages": 0.0,
-        "gc_wages": 0.0,
+        "gc_wages": wages,
         "rate": rate,
         "wages": wages,
         "assurity": 0.0,
@@ -2004,11 +2019,16 @@ def _companies(people: list[dict]) -> dict:
     for person in people:
         person["net"] = _net(person)
         if person["addon"]:
-            # Esias and Paulina are paid through Angel Soto Moya for GC work: count them in GC.
-            helper_hours = float(person["should"] or 0)
+            # Esias and Paulina are paid through Angel Soto Moya: count them once, on the side they worked.
             helper_wages = float(person["wages"] or 0)
-            rows["GC"]["hours"] = round(rows["GC"]["hours"] + helper_hours, 1)
-            rows["GC"]["wages"] = q2(rows["GC"]["wages"] + helper_wages)
+            if person["wd"] or person["gc"]:
+                rows["WD"]["hours"] = round(rows["WD"]["hours"] + float(person["wd"] or 0), 1)
+                rows["GC"]["hours"] = round(rows["GC"]["hours"] + float(person["gc"] or 0), 1)
+                rows["WD"]["wages"] = q2(rows["WD"]["wages"] + float(person["wd_wages"] or 0))
+                rows["GC"]["wages"] = q2(rows["GC"]["wages"] + float(person["gc_wages"] or 0))
+            else:
+                rows["GC"]["hours"] = round(rows["GC"]["hours"] + float(person["should"] or 0), 1)
+                rows["GC"]["wages"] = q2(rows["GC"]["wages"] + helper_wages)
             rows["Week"]["wages"] = q2(rows["Week"]["wages"] + helper_wages)
             person["side"] = None
             continue

@@ -518,3 +518,39 @@ class ColumnOrderTest(unittest.TestCase):
 
     def test_column_order_without_bonus_hours(self):
         self._check_alignment(self._rows(False), NO_BONUS_ORDER)
+
+
+class HelperGcColumnsTest(unittest.TestCase):
+    def test_esias_hours_and_pay_are_in_gc_columns_without_double_counting(self):
+        jd = Path("/workspace/cs1221/jd215.txt")
+        ts = Path("/workspace/cs1221/ts215.txt")
+        data = Path("/workspace/eve63/data")
+        if not (jd.is_file() and data.is_dir()):
+            self.skipTest("12/14-12/20 sample reports are not on this machine")
+        from payroll.field_ledger import load_payroll, write_field_review
+
+        folder = Path(tempfile.mkdtemp())
+        path, _stats = write_field_review(
+            folder, jd.read_text(), ts.read_text() if ts.is_file() else "", load_payroll(data), START, END, NOW
+        )
+        page = path.read_text(encoding="utf-8")
+        rows = _table_rows(page)
+        col = {name: i for i, name in enumerate(rows[0])}
+        esias = next(r for r in rows if r[0].startswith("Esias"))
+        self.assertEqual(esias[col["GC hours"]], "27.0")
+        self.assertEqual(esias[col["GC wages"]], "$405.00")
+        self.assertEqual(esias[col["WD hours"]], "0.0")
+        paulina = next(r for r in rows if "Paulina" in r[0])
+        self.assertEqual(paulina[col["GC hours"]], "0.0")
+        self.assertEqual(paulina[col["GC wages"]], "$0.00")
+
+        summary = _summary_rows(page)
+        header = summary["Company"]
+        for name in ("GC hours", "GC wages", "WD hours", "WD wages"):
+            total = sum(_amount(r[col[name]]) for r in rows[1:])
+            side, kind = name.split()
+            self.assertAlmostEqual(total, _amount(summary[side][header.index(kind.capitalize())]), places=2, msg=name)
+        for index in range(1, len(header)):
+            gc, wd, week = (_amount(summary[name][index]) for name in ("GC", "WD", "Week"))
+            self.assertAlmostEqual(gc + wd, week, places=2, msg=header[index])
+        self.assertAlmostEqual(_amount(summary["Week"][header.index("Net payable")]), 29711.88, places=2)
