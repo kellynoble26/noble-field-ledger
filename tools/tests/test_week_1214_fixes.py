@@ -238,3 +238,118 @@ class TimeReportAliasRateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _bonus_week(with_bonus: bool) -> str:
+    bonus = """
+Sat
+12/19/2026
+Garcia, Marco
+Other 7:00 AM — — — 3:00 PM 8:00
+Notes: 8HR BONUS
+Sat
+12/19/2026
+Blank,
+Christian
+Other 7:00 AM — — — 3:00 PM 8:00
+Notes: 8HR BONUS
+""" if with_bonus else ""
+    return """
+Job Detail Report
+Date Range: Monday, December 14, 2026 - Sunday, December 20, 2026
+Noble Warehouse
+Date Employee Task In Start Break End Break Break Total Out Total
+Mon
+12/14/2026
+Garcia, Marco
+General labor 6:00 AM — — — 2:00 PM 8:00
+Daily Total 8:00
+Tue
+12/15/2026
+Garcia, Marco
+General labor 6:00 AM — — — 2:00 PM 8:00
+""" + ("\nAz 85040\nDate Employee Task In Start Break End Break Break Total Out Total\n" + bonus if with_bonus else "")
+
+
+def _bonus_payroll() -> dict:
+    payroll = _payroll()
+    payroll["rates"] = {"Marco Garcia": 25, "Christian Ellis Blank": 43.75}
+    payroll["flatWeek"] = {"Christian Ellis Blank": {"hours": 40, "company": "GC"}}
+    payroll["aliases"] = {"Christian Blank": "Christian Ellis Blank", "Blank, Christian": "Christian Ellis Blank"}
+    return payroll
+
+
+def _table_rows(page: str) -> list[list[str]]:
+    import html as html_mod
+    import re
+
+    table = re.findall(r"<table.*?</table>", page, re.S)[1]
+    rows = []
+    for tr in re.findall(r"<tr.*?</tr>", table, re.S):
+        rows.append([
+            html_mod.unescape(re.sub("<[^>]+>", "", cell)).strip()
+            for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)
+        ])
+    return rows
+
+
+class BonusHoursColumnTest(unittest.TestCase):
+    def _page(self, with_bonus: bool) -> tuple[str, dict, Path]:
+        from payroll.field_ledger import write_field_review
+
+        folder = Path(tempfile.mkdtemp())
+        path, stats = write_field_review(
+            folder, _bonus_week(with_bonus), "", _bonus_payroll(), START, END, NOW
+        )
+        return path.read_text(encoding="utf-8"), stats, folder
+
+    def test_bonus_hours_backed_out_of_raw_into_columns_before_converted(self):
+        page, _stats, _folder = self._page(True)
+        rows = _table_rows(page)
+        self.assertEqual(rows[0][:5], ["Contractor", "Raw", "Bonus hrs", "Total hrs", "Converted"])
+        marco = next(row for row in rows if row[0] == "Marco Garcia")
+        self.assertEqual(marco[1:5], ["16:00", "8:00", "24:00", "24.0"])
+        christian = next(row for row in rows if row[0] == "Christian Ellis Blank")
+        self.assertEqual(christian[1:5], ["0:00", "8:00", "8:00", "40.0"])
+
+    def test_bonus_columns_hidden_when_nobody_has_bonus_hours(self):
+        page, _stats, _folder = self._page(False)
+        rows = _table_rows(page)
+        self.assertEqual(rows[0][:3], ["Contractor", "Raw", "Converted"])
+        self.assertNotIn("Bonus hrs", rows[0])
+        self.assertNotIn("Total hrs", rows[0])
+
+    def test_worked_hours_plus_bonus_pay_reconcile(self):
+        from pypdf import PdfReader
+
+        page, stats, folder = self._page(True)
+        rows = _table_rows(page)
+        marco = next(row for row in rows if row[0] == "Marco Garcia")
+        # Hourly: Converted is the converted Total hrs, so the 8 bonus hours stay in his pay.
+        self.assertEqual(marco[4], "24.0")
+        self.assertIn("$600.00", marco)
+        christian = next(row for row in rows if row[0] == "Christian Ellis Blank")
+        self.assertIn("$1,750.00", christian)
+        self.assertIn("$350.00", christian)
+        self.assertIn("$2,100.00", christian)
+        self.assertTrue(stats["reconciled"])
+
+        from openpyxl import load_workbook
+
+        sheet = load_workbook(stats["payment_summary"])["GC Breakdown"]
+        values = [str(c) for row in sheet.iter_rows(values_only=True) for c in row if c is not None]
+        self.assertTrue(any("8 hr bonus" in v for v in values), values)
+
+        pdfs = list(folder.rglob("*Blank, Christian*Pay*.pdf"))
+        self.assertTrue(pdfs)
+        text = "\n".join(p.extract_text() or "" for p in PdfReader(pdfs[0]).pages)
+        self.assertIn("8 hr bonus: $350.00", text)
+        self.assertIn("Total: $2,100.00", text)
+
+    def test_bonus_named_in_job_or_task_is_matched(self):
+        from payroll.field_ledger import _is_hour_bonus
+
+        self.assertTrue(_is_hour_bonus({"note": "8HR BONUS", "task": "Other", "job": "Az 85040"}))
+        self.assertTrue(_is_hour_bonus({"note": "", "task": "Bonus", "job": ""}))
+        self.assertTrue(_is_hour_bonus({"note": "", "task": "", "job": "Noble: 8 hr bonus"}))
+        self.assertFalse(_is_hour_bonus({"note": "", "task": "General labor", "job": "Noble Warehouse"}))

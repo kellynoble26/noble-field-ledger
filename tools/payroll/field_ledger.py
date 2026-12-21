@@ -1429,6 +1429,8 @@ def _people(punches: list[dict], payroll: dict, start: date, sheet: dict[str, in
             continue
         paid = [item for item in items if item["paid"]]
         all_minutes = sum(item["minutes"] for item in items)
+        bonus_minutes = sum(item["minutes"] for item in items if _is_hour_bonus(item))
+        worked_minutes = all_minutes - bonus_minutes
         minutes = sum(item["minutes"] for item in paid)
         wd_min = sum(item["minutes"] for item in paid if item["bucket"] == "WD")
         gc_min = minutes - wd_min
@@ -1474,7 +1476,9 @@ def _people(punches: list[dict], payroll: dict, start: date, sheet: dict[str, in
             "name": name,
             "paid": wages is not None or bonus or fuel or mileage_pay or piece or misc,
             "missing_rate": name in missing,
-            "raw": hmm(all_minutes),
+            "raw": hmm(worked_minutes),
+            "bonus_minutes": bonus_minutes,
+            "total_raw": hmm(all_minutes),
             "sheet": hmm(sheet.get(name, 0)) if name in sheet else "",
             "calculated": calculated,
             "should": should,
@@ -1637,7 +1641,9 @@ _HOUR_BONUS = re.compile(r"\bbonus\b", re.I)
 
 
 def _is_hour_bonus(punch: dict) -> bool:
-    return bool(_HOUR_BONUS.search(f"{punch.get('note') or ''} {punch.get('task') or ''}"))
+    """An hour-bonus punch (for example the note '8HR BONUS'), whether named in Notes, Task, or Customer: Job."""
+    text = f"{punch.get('note') or ''} {punch.get('task') or ''} {punch.get('job') or ''}"
+    return bool(_HOUR_BONUS.search(text))
 
 
 def _hour_bonus_hours(paid: list[dict]) -> float:
@@ -2116,11 +2122,15 @@ def _row_html(row: dict, blue: bool = False, total: bool = False, show_bonus: bo
 
 def _contractor_table(people: list[dict], summary: dict) -> str:
     show = bool(summary.get("show_bonus"))
-    headers = [
-        "Contractor", "Raw", "Converted", "WD hours", "WD wages",
+    show_hours_bonus = any(int(person.get("bonus_minutes") or 0) for person in people)
+    headers = ["Contractor", "Raw"]
+    if show_hours_bonus:
+        headers.extend(["Bonus hrs", "Total hrs"])
+    headers.extend([
+        "Converted", "WD hours", "WD wages",
         "GC hours", "GC wages", "Rate", "Wages", "Assurity", "Subtotal", "Weekly fuel bonus",
         "Misc. Reimb.", "Mileage",
-    ]
+    ])
     if show:
         headers.append(summary.get("bonus_label") or "Bonus")
     headers.extend(["Piecework", "Additional lines", "Misc deduction", "Net payable"])
@@ -2131,6 +2141,12 @@ def _contractor_table(people: list[dict], summary: dict) -> str:
         values = [
             person["name"] + (f" — paid through {person['paid_through']}" if person["paid_through"] else ""),
             person["raw"],
+        ]
+        if show_hours_bonus:
+            own_bonus = int(person.get("bonus_minutes") or 0)
+            values.append(hmm(own_bonus) if own_bonus else "—")
+            values.append(person.get("total_raw") or person["raw"])
+        values.extend([
             f"{person['should']:.1f}",
             f"{person['wd']:.1f}",
             money(person["wd_wages"]),
@@ -2143,7 +2159,7 @@ def _contractor_table(people: list[dict], summary: dict) -> str:
             money(person["fuel"]),
             money(person["misc"]),
             money(person["mileage"]),
-        ]
+        ])
         if show:
             values.append(money(person["bonus"]))
         values.extend([
