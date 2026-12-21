@@ -1,0 +1,55 @@
+{
+  "rates": {
+    "Example Contractor": [
+      {"effective": "2026-01-05", "rate": 0},
+      {"effective": "2026-12-07", "rate": 0}
+    ]
+  },
+  "assurity": {
+    "Example Contractor": 0
+  },
+  "assurityNotes": {
+    "Example Contractor": "No premium on file."
+  },
+  "fuelStipend": {
+    "Example Contractor": 0
+  },
+  "mileageRates": {
+    "companyTruck": 0.6,
+    "personalTruck": 0.76,
+    "odometerCompanyMiles": 300000
+  },
+  "mileage": {
+    "companyTruck": [],
+    "odometerRule": []
+  },
+  "alwaysWd": [],
+  "flatWeek": {},
+  "addOns": [
+    {
+      "memo": "Helper line",
+      "paidThrough": "Example Contractor",
+      "rate": 0,
+      "cleaningRate": 0,
+      "otherRate": 0,
+      "noteMatch": "helper",
+      "hours": 0
+    }
+  ],
+  "weeklyBonus": {
+    "label": "Thanksgiving bonus",
+    "amount": 0,
+    "includeNoHours": []
+  },
+  "oneOff": [
+    {
+      "weekStart": "2026-11-23",
+      "name": "Example Contractor",
+      "miscReimb": 0,
+      "memo": "Receipt memo"
+    }
+  ],
+  "aliases": {
+    "Example Alias": "Example Contractor"
+  }
+}
