@@ -754,6 +754,10 @@ def _read_shift(lines: list[str], index: int, job: str) -> tuple[dict | None, in
     if inline_task:
         task_bits.append(inline_task)
     notes: list[str] = []
+    # A page can break between a punch and its note (12/18 Matthew Laush, odometer 301197).
+    note_index = _skip_page_break(lines, index)
+    if note_index < len(lines) and lines[note_index].strip().startswith("Notes:"):
+        index = note_index
     if index < len(lines) and lines[index].strip().startswith("Notes:"):
         notes.append(lines[index].strip()[6:].strip())
         index += 1

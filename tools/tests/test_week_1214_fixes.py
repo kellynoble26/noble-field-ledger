@@ -854,3 +854,123 @@ class JacobAssurityGcOverrideTest(unittest.TestCase):
         self.assertAlmostEqual(sum(pdf_side.values()), week_net, places=2)
         self.assertAlmostEqual(pdf_side["GC"], _amount(summary["GC"][net_col]), places=2)
         self.assertAlmostEqual(pdf_side["WD"], _amount(summary["WD"][net_col]), places=2)
+
+
+class LaushOdometerMileageTest(unittest.TestCase):
+    """Kelly (12/21/2026): Matthew Laush's odometer readings count as mileage at $0.60/mile, on GC."""
+
+    LAUSH_NOTES = [
+        (date(2026, 12, 14), "300625 Pick up cab handles for kampf"),
+        (date(2026, 12, 14), "Check on paint progress 300754"),
+        (date(2026, 12, 15), "300754 Water test check. Source and pick up prism grout."),
+        (date(2026, 12, 15), "300889"),
+        (date(2026, 12, 16), "300889 Tile 300952"),
+        (date(2026, 12, 17), "300952 Check on floor tile at home depot."),
+        (date(2026, 12, 17), "Fix spots of tile in master shower 301064"),
+        (date(2026, 12, 18), "301064 Check on progress with girardo. Scrap out job. Haul off dump trailer"),
+        (date(2026, 12, 18), "Help unload multi-slide doors. Oil change 301197"),
+    ]
+
+    def _payroll(self):
+        return {
+            "mileageRates": {"companyTruck": 0.60, "personalTruck": 0.76, "odometerCompanyMiles": 300000},
+            "mileage": {"companyTruck": ["Nicholas Sturgeon", "Matthew Laush"], "odometerRule": ["Marco Garcia"]},
+        }
+
+    def test_laush_odometer_readings_without_the_word_miles(self):
+        from payroll.field_ledger import _mileage
+
+        punches = [{"day": day, "note": note} for day, note in self.LAUSH_NOTES]
+        miles, amount = _mileage(punches, "Matthew Laush", self._payroll())
+        self.assertEqual(miles, 572.0)
+        self.assertEqual(amount, 343.20)
+
+    def test_sturgeon_explicit_miles_are_not_double_counted(self):
+        from payroll.field_ledger import _mileage
+
+        punches = [
+            {"day": date(2026, 12, 15), "note": "Install cabinets at BBQ area Haul trailer and store 25 miles"},
+            {"day": date(2026, 12, 18), "note": "Haul extra materials/tools out 43 miles"},
+        ]
+        self.assertEqual(_mileage(punches, "Nicholas Sturgeon", self._payroll()), (68.0, 40.80))
+
+    def test_note_after_a_page_break_stays_with_its_punch(self):
+        text = (
+            "Noble General Contracting:Noble GC:Noble Warehouse\n"
+            "Date Employee Task In Start Break End Break Break Total Out Total\n"
+            "Fri 12/18/2026 Laush, \nMatthew\nGeneral labor 9:27 AM — — — 12:23 PM 2:56\n"
+            "Powered by ClockShark Page 25\n"
+            "Generated: Monday, December 21, 2026 8:01 PM\n"
+            "Notes: Help unload multi-slide doors. \nOil change \n301197\n"
+            "Daily Total 2:56\n"
+        )
+        rows = parse_job_detail(text)
+        laush = [r for r in rows if r.get("EmployeeLName") == "Laush"]
+        self.assertEqual(len(laush), 1)
+        self.assertIn("301197", laush[0].get("Notes") or "")
+
+    def test_week_reports_include_laush_mileage_and_agree_to_the_penny(self):
+        jd = Path("/workspace/cs1221/jd215.txt")
+        ts = Path("/workspace/cs1221/ts215.txt")
+        data = Path("/workspace/eve63/data")
+        if not (jd.is_file() and data.is_dir()):
+            self.skipTest("12/14-12/20 sample reports are not on this machine")
+        import re
+
+        from pypdf import PdfReader
+
+        from payroll.field_ledger import build_review, load_payroll, write_field_review
+
+        payroll = load_payroll(data)
+        payroll["alwaysWd"] = ["Eric Havins"]
+        payroll["mileage"] = {"companyTruck": ["Nicholas Sturgeon", "Matthew Laush"], "odometerRule": ["Marco Garcia"]}
+        review = build_review(jd.read_text(), ts.read_text() if ts.is_file() else "", payroll, START, END)
+        people = {p["name"]: p for p in review["people"]}
+        self.assertEqual(people["Matthew Laush"]["miles"], 572.0)
+        self.assertEqual(people["Matthew Laush"]["mileage"], 343.20)
+        self.assertEqual(people["Nicholas Sturgeon"]["mileage"], 40.80)
+        self.assertEqual(people["Marco Garcia"]["mileage"], 231.80)
+
+        folder = Path(tempfile.mkdtemp())
+        path, stats = write_field_review(
+            folder, jd.read_text(), ts.read_text() if ts.is_file() else "", payroll, START, END, NOW
+        )
+        summary = _summary_rows(path.read_text(encoding="utf-8"))
+        header = summary["Company"]
+        m_col, net_col = header.index("Mileage"), header.index("Net payable")
+        self.assertAlmostEqual(_amount(summary["GC"][m_col]), 615.80, places=2)
+        self.assertAlmostEqual(_amount(summary["WD"][m_col]), 0.0, places=2)
+        for index in range(1, len(header)):
+            gc, wd, week = (_amount(summary[name][index]) for name in ("GC", "WD", "Week"))
+            self.assertAlmostEqual(gc + wd, week, places=2, msg=header[index])
+        week_net = _amount(summary["Week"][net_col])
+
+        mile_pdf = next(folder.rglob("GC - Laush, Matthew - Mileage Reimbursement*.pdf"))
+        text = "\n".join(pg.extract_text() or "" for pg in PdfReader(mile_pdf).pages)
+        for day, start_odo, end_odo, miles in (
+            ("12/14/2026", "300625", "300754", "129"),
+            ("12/15/2026", "300754", "300889", "135"),
+            ("12/16/2026", "300889", "300952", "63"),
+            ("12/17/2026", "300952", "301064", "112"),
+            ("12/18/2026", "301064", "301197", "133"),
+        ):
+            self.assertRegex(text, rf"{day}\s+{start_odo}\s+{end_odo}\s+{miles}\b")
+        self.assertIn("$343.20", text)
+
+        pdf_side = {"GC": 0.0, "WD": 0.0}
+        for pdf in sorted(folder.rglob("*.pdf")):
+            body = "\n".join(pg.extract_text() or "" for pg in PdfReader(pdf).pages)
+            side = pdf.parent.name
+            if "Mileage Reimbursement" in body or "Fuel Bonus" in body:
+                pdf_side[side] += _amount(re.findall(r"\$[\d,]+\.\d\d", body)[-1])
+                continue
+            totals = re.findall(r"^Total:\s*\$([\d,]+\.\d\d)", body, re.M)
+            if totals:
+                pdf_side[side] += sum(_amount(t) for t in totals)
+            else:
+                pdf_side[side] += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", body, re.M))
+            if "Helper" in body and totals:
+                pdf_side[side] += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", body, re.M)[1:])
+        self.assertAlmostEqual(sum(pdf_side.values()), week_net, places=2)
+        self.assertAlmostEqual(pdf_side["GC"], _amount(summary["GC"][net_col]), places=2)
+        self.assertAlmostEqual(pdf_side["WD"], _amount(summary["WD"][net_col]), places=2)

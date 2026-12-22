@@ -1710,9 +1710,18 @@ def _mileage(punches: list[dict], name: str, payroll: dict) -> tuple[float, floa
     miles = 0.0
     amount = 0.0
     if name in set(groups.get("companyTruck") or []):
+        explicit = 0.0
         for punch in punches:
             for match in MILE_RE.finditer(punch["note"] or ""):
-                count = float(match.group(1))
+                explicit += float(match.group(1))
+        if explicit:
+            miles += explicit
+            amount += explicit * company
+        else:
+            # Kelly: start and end odometer readings in punch notes count as mileage
+            # even when the note does not say "miles" (Matthew Laush logs readings only).
+            for day in _mileage_days(punches):
+                count = float(day.get("miles") or 0)
                 miles += count
                 amount += count * company
     if name in set(groups.get("odometerRule") or []):
