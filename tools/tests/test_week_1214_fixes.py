@@ -554,3 +554,102 @@ class HelperGcColumnsTest(unittest.TestCase):
             gc, wd, week = (_amount(summary[name][index]) for name in ("GC", "WD", "Week"))
             self.assertAlmostEqual(gc + wd, week, places=2, msg=header[index])
         self.assertAlmostEqual(_amount(summary["Week"][header.index("Net payable")]), 29711.88, places=2)
+
+
+class ClaytonWdTest(unittest.TestCase):
+    """Kelly (12/21/2026): Clayton is a WD job."""
+
+    def test_jordan_and_clayton_hill_is_wd(self):
+        from payroll.field_ledger import _wd
+
+        for job in (
+            "Jordan and Clayton Hill:Jordan and Clayton Hill-Jordan and Clayton Hill",
+            "Jordan and Clayton Hill: Jordan and Clayton Hill- Jordan and Clayton Hill",
+            "Clayton Hill",
+        ):
+            self.assertTrue(_wd(job, "Brandon Hermaszewski", {}), job)
+        self.assertFalse(_wd("Noble General Contracting:Noble GC:Noble Warehouse", "Marco Garcia", {}))
+
+    def test_clayton_hours_are_wd_and_reports_agree_to_the_penny(self):
+        jd = Path("/workspace/cs1221/jd215.txt")
+        ts = Path("/workspace/cs1221/ts215.txt")
+        data = Path("/workspace/eve63/data")
+        if not (jd.is_file() and data.is_dir()):
+            self.skipTest("12/14-12/20 sample reports are not on this machine")
+        import re
+        import shutil
+        import subprocess
+
+        from openpyxl import load_workbook
+        from pypdf import PdfReader
+
+        from payroll.field_ledger import build_review, load_payroll, write_field_review
+
+        payroll = load_payroll(data)
+        review = build_review(jd.read_text(), ts.read_text() if ts.is_file() else "", payroll, START, END)
+        clayton = [
+            p for person in review["people"] for p in (person.get("punches") or [])
+            if "clayton" in str(p.get("job", "")).lower()
+        ]
+        self.assertEqual(len(clayton), 6)
+        for punch in clayton:
+            self.assertEqual(punch["bucket"], "WD", punch["job"])
+
+        folder = Path(tempfile.mkdtemp())
+        path, stats = write_field_review(
+            folder, jd.read_text(), ts.read_text() if ts.is_file() else "", payroll, START, END, NOW
+        )
+        page = path.read_text(encoding="utf-8")
+        summary = _summary_rows(page)
+        header = summary["Company"]
+        for index in range(1, len(header)):
+            gc, wd, week = (_amount(summary[name][index]) for name in ("GC", "WD", "Week"))
+            self.assertAlmostEqual(gc + wd, week, places=2, msg=header[index])
+        rows = _table_rows(page)
+        col = {name: i for i, name in enumerate(rows[0])}
+        for name in ("GC hours", "GC wages", "WD hours", "WD wages"):
+            side, kind = name.split()
+            self.assertAlmostEqual(
+                sum(_amount(r[col[name]]) for r in rows[1:]),
+                _amount(summary[side][header.index(kind.capitalize())]), places=2, msg=name,
+            )
+        net_col = header.index("Net payable")
+        week_net = _amount(summary["Week"][net_col])
+        self.assertAlmostEqual(week_net, 29711.88, places=2)
+
+        # Clayton is on the WD breakdown only.
+        book_path = Path(stats["payment_summary"])
+        book = load_workbook(book_path)
+        for title in book.sheetnames:
+            text = " ".join(str(c.value) for row in book[title].iter_rows() for c in row if c.value is not None)
+            if "Clayton" in text and title.upper().startswith("GC"):
+                self.fail(f"Clayton is still on {title}")
+        soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        if soffice:
+            out = Path(tempfile.mkdtemp())
+            subprocess.run([soffice, "--headless", "--convert-to", "xlsx", "--outdir", str(out), str(book_path)],
+                           check=True, capture_output=True)
+            sheet = load_workbook(next(out.glob("*.xlsx")), data_only=True)["Payment Report"]
+            total_row = next(r for r in range(1, sheet.max_row + 1) if sheet.cell(r, 1).value == "GC TOTAL")
+            self.assertAlmostEqual(float(sheet.cell(total_row, 7).value), _amount(summary["GC"][net_col]), places=2)
+            self.assertAlmostEqual(float(sheet.cell(total_row, 12).value), _amount(summary["WD"][net_col]), places=2)
+
+        pdf_side = {"GC": 0.0, "WD": 0.0}
+        for pdf in sorted(folder.rglob("*.pdf")):
+            text = "\n".join(pg.extract_text() or "" for pg in PdfReader(pdf).pages)
+            side = pdf.parent.name
+            if "clayton" in text.lower():
+                self.assertEqual(side, "WD", pdf.name)
+            if "Mileage Reimbursement" in text or "Fuel Bonus" in text:
+                pdf_side[side] += _amount(re.findall(r"\$[\d,]+\.\d\d", text)[-1])
+                continue
+            totals = re.findall(r"^Total:\s*\$([\d,]+\.\d\d)", text, re.M)
+            if totals:
+                pdf_side[side] += sum(_amount(t) for t in totals)
+            else:
+                pdf_side[side] += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M))
+            if "Helper" in text and totals:
+                pdf_side[side] += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M)[1:])
+        self.assertAlmostEqual(sum(pdf_side.values()), week_net, places=2)
+        self.assertAlmostEqual(pdf_side["GC"], _amount(summary["GC"][net_col]), places=2)
+        self.assertAlmostEqual(pdf_side["WD"], _amount(summary["WD"][net_col]), places=2)
