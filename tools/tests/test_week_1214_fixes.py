@@ -781,3 +781,76 @@ class LarkspurBetandourtWdTest(unittest.TestCase):
         self.assertAlmostEqual(sum(pdf_side.values()), week_net, places=2)
         self.assertAlmostEqual(pdf_side["GC"], _amount(summary["GC"][net_col]), places=2)
         self.assertAlmostEqual(pdf_side["WD"], _amount(summary["WD"][net_col]), places=2)
+
+
+class JacobAssurityGcOverrideTest(unittest.TestCase):
+    """Kelly (12/21/2026): move Assurity to GC for Jacob Jones."""
+
+    def test_override_puts_jacob_on_gc_and_leaves_everyone_else(self):
+        from payroll.field_ledger import _assurity_side
+
+        jacob = {"name": "Jacob Jones", "assurity": 47.29, "wd": 29.1, "gc": 19.5, "wd_wages": 814.8, "gc_wages": 546.0}
+        self.assertEqual(_assurity_side(jacob, True, 546.0), "GC")
+        # Same split under another name still follows the general more-WD-hours rule.
+        other = dict(jacob, name="Someone Else")
+        self.assertEqual(_assurity_side(other, True, 546.0), "WD")
+        daniel = {"name": "Daniel Smalley", "assurity": 60.39, "wd": 30.2, "gc": 16.1, "wd_wages": 1359.0, "gc_wages": 724.5}
+        self.assertEqual(_assurity_side(daniel, True, 724.5), "WD")
+
+    def test_jacob_assurity_is_on_gc_pay_pdf_and_reports_agree(self):
+        jd = Path("/workspace/cs1221/jd215.txt")
+        ts = Path("/workspace/cs1221/ts215.txt")
+        data = Path("/workspace/eve63/data")
+        if not (jd.is_file() and data.is_dir()):
+            self.skipTest("12/14-12/20 sample reports are not on this machine")
+        import re
+
+        from pypdf import PdfReader
+
+        from payroll.field_ledger import load_payroll, write_field_review
+
+        payroll = load_payroll(data)
+        payroll["alwaysWd"] = ["Eric Havins"]  # as on the office PC
+        folder = Path(tempfile.mkdtemp())
+        path, stats = write_field_review(
+            folder, jd.read_text(), ts.read_text() if ts.is_file() else "", payroll, START, END, NOW
+        )
+        page = path.read_text(encoding="utf-8")
+        summary = _summary_rows(page)
+        header = summary["Company"]
+        a_col, net_col = header.index("Assurity"), header.index("Net payable")
+        for index in range(1, len(header)):
+            gc, wd, week = (_amount(summary[name][index]) for name in ("GC", "WD", "Week"))
+            self.assertAlmostEqual(gc + wd, week, places=2, msg=header[index])
+        self.assertAlmostEqual(_amount(summary["GC"][a_col]), -286.62, places=2)
+        self.assertAlmostEqual(_amount(summary["WD"][a_col]), -108.70, places=2)
+        week_net = _amount(summary["Week"][net_col])
+
+        gc_pdf = next(folder.rglob("GC - Jones, Jacob - Pay*.pdf"))
+        wd_pdf = next(folder.rglob("WD - Jones, Jacob - Pay*.pdf"))
+        gc_text = "\n".join(pg.extract_text() or "" for pg in PdfReader(gc_pdf).pages)
+        wd_text = "\n".join(pg.extract_text() or "" for pg in PdfReader(wd_pdf).pages)
+        self.assertIn("Assurity. from GC: -$47.29", gc_text)
+        self.assertIn("Total: $498.71", gc_text)
+        self.assertNotIn("Assurity", wd_text)
+        self.assertIn("Total: $814.80", wd_text)
+        daniel_wd = next(folder.rglob("WD - Smalley, Daniel - Pay*.pdf"))
+        self.assertIn("Assurity. from WD: -$60.39", "\n".join(pg.extract_text() or "" for pg in PdfReader(daniel_wd).pages))
+
+        pdf_side = {"GC": 0.0, "WD": 0.0}
+        for pdf in sorted(folder.rglob("*.pdf")):
+            text = "\n".join(pg.extract_text() or "" for pg in PdfReader(pdf).pages)
+            side = pdf.parent.name
+            if "Mileage Reimbursement" in text or "Fuel Bonus" in text:
+                pdf_side[side] += _amount(re.findall(r"\$[\d,]+\.\d\d", text)[-1])
+                continue
+            totals = re.findall(r"^Total:\s*\$([\d,]+\.\d\d)", text, re.M)
+            if totals:
+                pdf_side[side] += sum(_amount(t) for t in totals)
+            else:
+                pdf_side[side] += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M))
+            if "Helper" in text and totals:
+                pdf_side[side] += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M)[1:])
+        self.assertAlmostEqual(sum(pdf_side.values()), week_net, places=2)
+        self.assertAlmostEqual(pdf_side["GC"], _amount(summary["GC"][net_col]), places=2)
+        self.assertAlmostEqual(pdf_side["WD"], _amount(summary["WD"][net_col]), places=2)

@@ -784,11 +784,20 @@ def _pdf_person(name: str) -> tuple[str, str]:
     return parts[-1], " ".join(parts[:-1])
 
 
+ASSURITY_SIDE_OVERRIDE = {"Jacob Jones": "GC"}
+
+
 def _assurity_side(person: dict, has_gc: bool, gc_cost: float) -> str | None:
     """Kelly's rule: more WD hours than GC hours -> WD; otherwise GC. Never dropped; if the chosen side cannot cover it, the other side."""
     amount = float(person.get("assurity") or 0)
     if not amount:
         return None
+    # Kelly (12/21/2026): move Assurity to GC for Jacob Jones (whenever his GC pay covers it).
+    forced = ASSURITY_SIDE_OVERRIDE.get(str(person.get("name") or ""))
+    if forced == "GC" and float(person.get("gc") or 0) and float(person.get("gc_wages") or 0) + 0.001 >= amount:
+        return "GC"
+    if forced == "WD" and float(person.get("wd") or 0) and float(person.get("wd_wages") or 0) + 0.001 >= amount:
+        return "WD"
     wd_h = float(person.get("wd") or 0)
     gc_h = float(person.get("gc") or 0)
     wd_wages = float(person.get("wd_wages") or 0)
