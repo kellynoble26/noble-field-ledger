@@ -31,7 +31,8 @@ from .safety import blocked_google_drive
 WD_RE = re.compile(
     r"26\s*-\s*WD|WD\s*-\s*26|26\s*-\s*WS|W\s*/\s*D|Noble\s+W\s*&\s*D|"
     r"Noble\s+Windows\s*&\s*Doors|Shaw\s+Butte|Andrew\s+Kelley"
-    r"|Clayton|Jordan\s+and\s+Clayton\s+Hill",
+    r"|Clayton|Jordan\s+and\s+Clayton\s+Hill"
+    r"|Chad\s+Miller|4419\s+E\.?\s+Thorn\s+Tree",
     re.I,
 )
 GC26_RE = re.compile(r"26\s*-\s*GC", re.I)
