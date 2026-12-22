@@ -32,7 +32,10 @@ WD_RE = re.compile(
     r"26\s*-\s*WD|WD\s*-\s*26|26\s*-\s*WS|W\s*/\s*D|Noble\s+W\s*&\s*D|"
     r"Noble\s+Windows\s*&\s*Doors|Shaw\s+Butte|Andrew\s+Kelley"
     r"|Clayton|Jordan\s+and\s+Clayton\s+Hill"
-    r"|Chad\s+Miller|4419\s+E\.?\s+Thorn\s+Tree",
+    # Kelly (12/21/2026): 10130 E Larkspur Dr (Betancourt / Betandourt) is a WD job.
+    # The parser drops the "Noble Windows & Doors LLC:26-WD-BETANDOURT..." header line,
+    # so only the street address is left on these punches.
+    r"|10130\s*E\.?\s*Larkspur|Larkspur|Betandourt|Betancourt|Beta[bn]court",
     re.I,
 )
 GC26_RE = re.compile(r"26\s*-\s*GC", re.I)

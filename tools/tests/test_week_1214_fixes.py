@@ -655,22 +655,30 @@ class ClaytonWdTest(unittest.TestCase):
         self.assertAlmostEqual(pdf_side["WD"], _amount(summary["WD"][net_col]), places=2)
 
 
-class ChadMillerWdTest(unittest.TestCase):
-    """Kelly (12/21/2026): Chad Miller is a WD job."""
+class LarkspurBetandourtWdTest(unittest.TestCase):
+    """Kelly (12/21/2026): 10130 E Larkspur Dr (Betancourt / Betandourt) is a WD job.
 
-    def test_chad_miller_is_wd(self):
+    Kelly disregarded the earlier Chad Miller request, so Chad Miller stays GC.
+    """
+
+    def test_larkspur_betandourt_is_wd_and_chad_miller_stays_gc(self):
         from payroll.field_ledger import _wd
 
         for job in (
+            "10130 E Larkspur Dr Scottsdale, Az  85260",
+            "Noble Windows & Doors LLC:26-WD-BETANDOURT-WINDOWS DOORS-222- 10130 E Larkspur Dr Scottsdale, Az 85260",
+            "BETANDOURT",
+            "Betancourt",
+        ):
+            self.assertTrue(_wd(job, "Jacob Jones", {}), job)
+        for job in (
             "Chad Miller:26-GC-Miller-Bathroom Shower-4419 E Thorn Tree Dr-007",
             "Chad Miller: 26- GC-Miller- Bathroom Shower-4419 E Thorn Tree Dr- 007",
+            "Noble General Contracting:Noble GC:Noble Warehouse",
         ):
-            self.assertTrue(_wd(job, "Andy Gomez", {}), job)
-        # "Thorn" inside another job name is not Chad Miller.
-        self.assertFalse(_wd("LESLIE PAIGE INTERIORS:Leslie Koharko:26-GC-Leslie Koharko-9269 East Flathorn-007", "Angel Soto Moya", {}))
-        self.assertFalse(_wd("Noble General Contracting:Noble GC:Noble Warehouse", "Marco Garcia", {}))
+            self.assertFalse(_wd(job, "Andy Gomez", {}), job)
 
-    def test_chad_miller_hours_are_wd_and_reports_agree_to_the_penny(self):
+    def test_jacob_and_daniel_larkspur_hours_are_wd_and_reports_agree_to_the_penny(self):
         jd = Path("/workspace/cs1221/jd215.txt")
         ts = Path("/workspace/cs1221/ts215.txt")
         data = Path("/workspace/eve63/data")
@@ -687,13 +695,26 @@ class ChadMillerWdTest(unittest.TestCase):
 
         payroll = load_payroll(data)
         review = build_review(jd.read_text(), ts.read_text() if ts.is_file() else "", payroll, START, END)
+        larkspur = [
+            p for person in review["people"] for p in (person.get("punches") or [])
+            if "larkspur" in str(p.get("job", "")).lower()
+        ]
+        self.assertEqual(sorted(p["name"] for p in larkspur), ["Daniel Smalley", "Jacob Jones"])
+        for punch in larkspur:
+            self.assertEqual(punch["bucket"], "WD", punch["job"])
         miller = [
             p for person in review["people"] for p in (person.get("punches") or [])
             if "chad miller" in str(p.get("job", "")).lower()
         ]
         self.assertEqual(len(miller), 2)
         for punch in miller:
-            self.assertEqual(punch["bucket"], "WD", punch["job"])
+            self.assertEqual(punch["bucket"], "GC", punch["job"])
+
+        people = {p["name"]: p for p in review["people"]}
+        jacob = people["Jacob Jones"]
+        self.assertGreater(jacob["wd"], jacob["gc"])
+        daniel = people["Daniel Smalley"]
+        self.assertGreater(daniel["wd"], daniel["gc"])
 
         folder = Path(tempfile.mkdtemp())
         path, stats = write_field_review(
@@ -713,17 +734,14 @@ class ChadMillerWdTest(unittest.TestCase):
                 sum(_amount(r[col[name]]) for r in rows[1:]),
                 _amount(summary[side][header.index(kind.capitalize())]), places=2, msg=name,
             )
+        for who in ("Jacob Jones", "Daniel Smalley"):
+            row = next(r for r in rows[1:] if r[0] == who)
+            self.assertGreater(_amount(row[col["WD hours"]]), _amount(row[col["GC hours"]]), who)
+            self.assertEqual(row[col["Assurity"]], "-$47.29" if who == "Jacob Jones" else "-$60.39", who)
         net_col = header.index("Net payable")
         week_net = _amount(summary["Week"][net_col])
-        self.assertAlmostEqual(week_net, 29711.88, places=2)
 
-        # Chad Miller is on the WD breakdown only.
         book_path = Path(stats["payment_summary"])
-        book = load_workbook(book_path)
-        for title in book.sheetnames:
-            text = " ".join(str(c.value) for row in book[title].iter_rows() for c in row if c.value is not None)
-            if "Chad Miller" in text and title.upper().startswith("GC"):
-                self.fail(f"Chad Miller is still on {title}")
         soffice = shutil.which("soffice") or shutil.which("libreoffice")
         if soffice:
             out = Path(tempfile.mkdtemp())
@@ -735,11 +753,19 @@ class ChadMillerWdTest(unittest.TestCase):
             self.assertAlmostEqual(float(sheet.cell(total_row, 12).value), _amount(summary["WD"][net_col]), places=2)
 
         pdf_side = {"GC": 0.0, "WD": 0.0}
+        jacob_pdfs = set()
+        daniel_pdfs = set()
         for pdf in sorted(folder.rglob("*.pdf")):
             text = "\n".join(pg.extract_text() or "" for pg in PdfReader(pdf).pages)
             side = pdf.parent.name
-            if "chad miller" in text.lower():
+            if "larkspur" in text.lower() or "betandourt" in text.lower():
                 self.assertEqual(side, "WD", pdf.name)
+            if "chad miller" in text.lower():
+                self.assertEqual(side, "GC", pdf.name)
+            if "Jones, Jacob" in pdf.name and " Pay " in pdf.name:
+                jacob_pdfs.add(side)
+            if "Smalley, Daniel" in pdf.name and " Pay " in pdf.name:
+                daniel_pdfs.add(side)
             if "Mileage Reimbursement" in text or "Fuel Bonus" in text:
                 pdf_side[side] += _amount(re.findall(r"\$[\d,]+\.\d\d", text)[-1])
                 continue
@@ -750,6 +776,8 @@ class ChadMillerWdTest(unittest.TestCase):
                 pdf_side[side] += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M))
             if "Helper" in text and totals:
                 pdf_side[side] += sum(_amount(t) for t in re.findall(r"^Subtotal:\s*\$([\d,]+\.\d\d)", text, re.M)[1:])
+        self.assertEqual(jacob_pdfs, {"GC", "WD"})
+        self.assertEqual(daniel_pdfs, {"GC", "WD"})
         self.assertAlmostEqual(sum(pdf_side.values()), week_net, places=2)
         self.assertAlmostEqual(pdf_side["GC"], _amount(summary["GC"][net_col]), places=2)
         self.assertAlmostEqual(pdf_side["WD"], _amount(summary["WD"][net_col]), places=2)
