@@ -23,7 +23,7 @@ from payroll.office_tokens import FIELD_LEDGER_TARGET, MemoryCredentialStore, fi
 REPO = Path(__file__).resolve().parents[2]
 INDEX = REPO / "index.html"
 NOJEKYLL = REPO / ".nojekyll"
-INDEX_HASH = "1bfd241d920502755102744a256d97d1272aff19f7111faa3a8bb7f54400127d"
+INDEX_HASH = "ca589279a15b734da803f7e64f4b780e486bb0abbecaddd9086fed8334cd49b5"
 NOJEKYLL_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 

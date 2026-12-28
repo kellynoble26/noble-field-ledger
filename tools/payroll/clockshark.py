@@ -683,10 +683,12 @@ _KEEP_NOBLE_JOB = re.compile(
 def _job_detail_noise(line: str) -> bool:
     if not line:
         return True
-    # Company banners that start with "Noble " are report chrome, except the
-    # warehouse, shop, showroom, and office headings that are real jobs.
+    # Company banners that start with "Noble " are report chrome. Customer: Job
+    # headings such as "Noble Windows & Doors LLC:Noble W&D" and
+    # "Noble Windows & Doors LLC:26-WD-..." are real jobs and must stay.
     noble_banner = (
         line.startswith("Noble ")
+        and ":" not in line
         and "warehouse" not in line.casefold()
         and not _KEEP_NOBLE_JOB.search(line)
     )
@@ -704,7 +706,7 @@ def _job_detail_noise(line: str) -> bool:
 def _kept_job_heading(line: str) -> bool:
     folded = line.casefold()
     return (
-        ("warehouse" in folded and line.startswith("Noble "))
+        (line.startswith("Noble ") and (":" in line or "warehouse" in folded))
         or bool(_KEEP_NOBLE_JOB.search(line))
     )
 
@@ -717,10 +719,8 @@ def _skip_total_block(lines: list[str], index: int) -> int:
             _shift_starts(line)
             or line.startswith("Date Employee")
             or _kept_job_heading(line)
-            or (line and not _total_line(line) and ":" in line and not re.search(r"\d{1,2}:\d{2}$", line))
+            or (line and not _total_line(line) and not _job_detail_noise(line))
         ):
-            break
-        if _shift_starts(line):
             break
         index += 1
         if line.startswith("Powered by"):

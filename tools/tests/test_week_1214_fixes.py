@@ -637,7 +637,7 @@ class ClaytonWdTest(unittest.TestCase):
         pdf_side = {"GC": 0.0, "WD": 0.0}
         for pdf in sorted(folder.rglob("*.pdf")):
             text = "\n".join(pg.extract_text() or "" for pg in PdfReader(pdf).pages)
-            side = pdf.parent.name
+            side = next(part for part in pdf.parts if part in {"GC", "WD"})
             if "clayton" in text.lower():
                 self.assertEqual(side, "WD", pdf.name)
             if "Mileage Reimbursement" in text or "Fuel Bonus" in text:
@@ -757,7 +757,7 @@ class LarkspurBetandourtWdTest(unittest.TestCase):
         daniel_pdfs = set()
         for pdf in sorted(folder.rglob("*.pdf")):
             text = "\n".join(pg.extract_text() or "" for pg in PdfReader(pdf).pages)
-            side = pdf.parent.name
+            side = next(part for part in pdf.parts if part in {"GC", "WD"})
             if "larkspur" in text.lower() or "betandourt" in text.lower():
                 self.assertEqual(side, "WD", pdf.name)
             if "chad miller" in text.lower():
@@ -840,7 +840,7 @@ class JacobAssurityGcOverrideTest(unittest.TestCase):
         pdf_side = {"GC": 0.0, "WD": 0.0}
         for pdf in sorted(folder.rglob("*.pdf")):
             text = "\n".join(pg.extract_text() or "" for pg in PdfReader(pdf).pages)
-            side = pdf.parent.name
+            side = next(part for part in pdf.parts if part in {"GC", "WD"})
             if "Mileage Reimbursement" in text or "Fuel Bonus" in text:
                 pdf_side[side] += _amount(re.findall(r"\$[\d,]+\.\d\d", text)[-1])
                 continue
@@ -960,7 +960,7 @@ class LaushOdometerMileageTest(unittest.TestCase):
         pdf_side = {"GC": 0.0, "WD": 0.0}
         for pdf in sorted(folder.rglob("*.pdf")):
             body = "\n".join(pg.extract_text() or "" for pg in PdfReader(pdf).pages)
-            side = pdf.parent.name
+            side = next(part for part in pdf.parts if part in {"GC", "WD"})
             if "Mileage Reimbursement" in body or "Fuel Bonus" in body:
                 pdf_side[side] += _amount(re.findall(r"\$[\d,]+\.\d\d", body)[-1])
                 continue

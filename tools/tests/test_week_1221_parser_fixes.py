@@ -112,7 +112,7 @@ class NobleJobHeaderTest(unittest.TestCase):
         self.assertTrue(_wd(andy["Customer: Job"], "Andy Gomez", {}))
         self.assertTrue(_wd(eric["Customer: Job"], "Eric Havins", {"alwaysWd": ["Eric Havins"]}))
         self.assertFalse(_wd(george["Customer: Job"], "George Rosario", {}))
-        self.assertFalse(_wd(matt["Customer: Job"], "Matthew Laush", {}))
+        self.assertTrue(_wd(matt["Customer: Job"], "Matthew Laush", {}))
         self.assertNotEqual(andy["Customer: Job"], "Noble Kitchen & Bath")
 
     def test_warehouse_heading_is_still_kept(self):
