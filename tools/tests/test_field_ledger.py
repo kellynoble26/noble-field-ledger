@@ -1097,8 +1097,11 @@ Hang
         }
         _gc, wd, _extra = _hour_lines(person, {"rates": {}}, monday)
         by_job = {line["label"]: line["hours"] for line in wd}
-        self.assertEqual(by_job["26-WD Sample Job"], 1.8)  # lines add up to the weekly converted WD total 2.0 (Kelly 12/21)
+        realloc = "26-WD Sample Job (Reallocated from Noble W&D: shop time 12/07)"
+        self.assertEqual(by_job["26-WD Sample Job"], 1.3)  # 1.0 plus 0.3 drift so lines still total 2.0
+        self.assertEqual(by_job[realloc], 0.5)
         self.assertEqual(by_job["Noble W&D shop time"], 0.2)
+        self.assertEqual(round(sum(by_job.values()), 1), 2.0)
         self.assertNotIn("Noble W&D", by_job)
         self.assertNotIn("Noble Windows & Doors", by_job)
 
@@ -1158,7 +1161,9 @@ Notes: helper on site
         paths = write_contractor_pdfs(folder, review, payroll)
         names = [path.name for path in paths]
         ada = next(path for path in paths if path.name.startswith("GC - Sample, Ada"))
-        self.assertEqual(ada.parent.name, "GC")
+        self.assertEqual(ada.parent.parent.name, "GC")
+        self.assertEqual(ada.parent.name, "2026_12-07 to 12-13")
+        self.assertNotIn(" ran ", ada.name)
         self.assertTrue(any(name.startswith("GC - Sample, Ada") for name in names))
         self.assertFalse(any("Helper" in name for name in names))
         page = "\n".join(page.extract_text() or "" for page in PdfReader(ada).pages)

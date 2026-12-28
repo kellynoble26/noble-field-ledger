@@ -33,8 +33,6 @@ WD_RE = re.compile(
     r"Noble\s+Windows\s*&\s*Doors|Shaw\s+Butte|Andrew\s+Kelley"
     r"|Clayton|Jordan\s+and\s+Clayton\s+Hill"
     # Kelly (12/21/2026): 10130 E Larkspur Dr (Betancourt / Betandourt) is a WD job.
-    # The parser drops the "Noble Windows & Doors LLC:26-WD-BETANDOURT..." header line,
-    # so only the street address is left on these punches.
     r"|10130\s*E\.?\s*Larkspur|Larkspur|Betandourt|Betancourt|Beta[bn]court",
     re.I,
 )
@@ -181,10 +179,18 @@ def _aside(name: str) -> bool:
     return any(pair <= parts for pair in ASIDE)
 
 
+_GC_JOB = re.compile(r"general contracting|noble\s+gc\b", re.I)
+_SHOWROOM_JOB = re.compile(r"noble\s+showro+m", re.I)
+
+
 def _wd(job: str, name: str, payroll: dict) -> bool:
     if name in set(payroll.get("alwaysWd") or []):
         return True
-    return bool(WD_RE.search(job or ""))
+    text = job or ""
+    if WD_RE.search(text):
+        return True
+    # Kelly (12/28/2026): Noble Showroom punches are WD. A Noble GC heading stays GC.
+    return bool(_SHOWROOM_JOB.search(text) and not _GC_JOB.search(text))
 
 
 def review_name(start: date, end: date, when: datetime) -> str:
@@ -462,10 +468,14 @@ def _one_block(person: dict, payroll: dict, start: date, host_name: str) -> dict
     gc, wd, extra = _hour_lines(person, payroll, start)
     if person.get("addon"):
         note = person.get("rate_note") or (f"under {_say_contractor(host_name)}" if host_name else "")
-        for line in extra:
-            line["note"] = note or line.get("note") or ""
-        gc = extra
-        wd = []
+        if gc or wd:
+            for line in gc + wd:
+                line["note"] = note or line.get("note") or ""
+        else:
+            for line in extra:
+                line["note"] = note or line.get("note") or ""
+            gc = extra
+            wd = []
     label = person["name"]
     if person.get("addon") and host_name:
         label = f"{person['name']} - paid to {_say_contractor(host_name)}"
@@ -500,34 +510,67 @@ def _one_block(person: dict, payroll: dict, start: date, host_name: str) -> dict
     }
 
 
+def pay_pdf_week_folder(start: date, end: date) -> str:
+    """Kelly's weekly Pay PDF folder, as in '2026_12-14 to 12-20'."""
+    return f"{start:%Y}_{start:%m-%d} to {end:%m-%d}"
+
+
+def _replace_week_pay_pdfs(folder: Path, week: str) -> None:
+    """Drop this week's Pay PDFs so a rerun cannot leave a stale or wrong-company file."""
+    for side in ("GC", "WD"):
+        week_dir = folder / side / week
+        if week_dir.is_dir():
+            for pdf in week_dir.glob("*.pdf"):
+                pdf.unlink()
+        week_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _is_esias_block(block: dict) -> bool:
+    shown = str(block.get("name") or "").split(" - paid to ")[0]
+    return bool(_name_tokens(shown) & {"esias", "isaias"})
+
+
+def _helper_paid_to_label(host_name: str) -> str:
+    """'Angel Soto Moya' is paid as Angel Soto on Esias's helper note."""
+    text = _say_contractor(host_name)
+    if _names_match(text, "Angel Soto Moya"):
+        return "Angel Soto"
+    return _pdf_person(text)[1] or text
+
+
 def write_contractor_pdfs(folder: Path, review: dict, payroll: dict) -> list[Path]:
-    """One PDF per contractor per company. A helper is a table on the host PDF, not a file."""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import letter
+    """One PDF per contractor per company. Esias gets his own GC/WD files. Other helpers stay on the host PDF."""
     from reportlab.lib.styles import ParagraphStyle
-    from reportlab.lib.units import inch
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import Paragraph, Spacer
 
     folder.mkdir(parents=True, exist_ok=True)
     blocks = _payment_blocks(review, payroll)
     hosts = [block for block in blocks if not block.get("paid_to")]
     start, end = review["start"], review["end"]
+    week = pay_pdf_week_folder(start, end)
+    _replace_week_pay_pdfs(folder, week)
     written = []
     companies = {"GC": "Noble General Contracting", "WD": "Noble Windows & Doors"}
     body = ParagraphStyle("body", fontName="Times-Roman", fontSize=10, leading=13)
     desc = ParagraphStyle("desc", fontName="Times-Roman", fontSize=9, leading=12)
+    written_esias: set[int] = set()
     for host in hosts:
         helpers = [
             block for block in blocks
             if block.get("paid_to") and _names_match(block["paid_to"], host["name"])
         ]
+        host_helpers = [block for block in helpers if not _is_esias_block(block)]
+        if _is_esias_block(host):
+            written.extend(_write_esias_pdfs(folder, week, host, host.get("paid_to") or "", start, end, companies, body, desc))
+            written_esias.add(id(host))
+            continue
         for side, company in companies.items():
             own = _side_lines(host, side)
-            helper_sides = [(block, _side_lines(block, side)) for block in helpers]
+            helper_sides = [(block, _side_lines(block, side)) for block in host_helpers]
             helper_sides = [(block, lines) for block, lines in helper_sides if lines["projects"] or lines["add"] or lines["ded"]]
             if not (own["projects"] or own["add"] or own["ded"] or helper_sides):
                 continue
-            path = folder / side / _pay_pdf_name(side, host["name"], start, end, "Pay")
+            path = folder / side / week / _pay_pdf_name(side, host["name"], start, end, "Pay")
             story = _pdf_heading(company, "Billing for Contractor Work", host["name"], start, end, body)
             if own["projects"] or _assurity_lines(own):
                 story.extend(_pdf_work(own, desc, extra=_salary_bonus_lines(own)))
@@ -542,13 +585,44 @@ def write_contractor_pdfs(folder: Path, review: dict, payroll: dict) -> list[Pat
             written.append(path)
             for label, amount, note in own["add"]:
                 if _is_fuel(label):
-                    fuel_path = folder / side / _pay_pdf_name(side, host["name"], start, end, "Fuel Bonus")
+                    fuel_path = folder / side / week / _pay_pdf_name(side, host["name"], start, end, "Fuel Bonus")
                     _save_pdf(fuel_path, _pdf_extra(company, "Fuel Bonus", host["name"], start, end, body, desc, [("Weekly fuel bonus", amount, note)]))
                     written.append(fuel_path)
                 elif _is_mileage(label):
-                    mile_path = folder / side / _pay_pdf_name(side, host["name"], start, end, "Mileage Reimbursement")
+                    mile_path = folder / side / week / _pay_pdf_name(side, host["name"], start, end, "Mileage Reimbursement")
                     _save_pdf(mile_path, _pdf_mileage(company, host["name"], start, end, body, desc, amount, note, host.get("mileage_days") or []))
                     written.append(mile_path)
+        for helper in helpers:
+            if _is_esias_block(helper) and id(helper) not in written_esias:
+                written.extend(_write_esias_pdfs(folder, week, helper, host["name"], start, end, companies, body, desc))
+                written_esias.add(id(helper))
+    for block in blocks:
+        if _is_esias_block(block) and id(block) not in written_esias:
+            written.extend(_write_esias_pdfs(folder, week, block, block.get("paid_to") or "", start, end, companies, body, desc))
+            written_esias.add(id(block))
+    return written
+
+
+def _write_esias_pdfs(folder, week, block, host_name, start, end, companies, body, desc) -> list[Path]:
+    """Standalone Esias Pay PDFs, split by company, only when that company has hours."""
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph, Spacer
+
+    written = []
+    shown = str(block.get("name") or "Esias").split(" - paid to ")[0] or "Esias"
+    paid_to = _helper_paid_to_label(host_name or block.get("paid_to") or "Angel Soto Moya")
+    for side, company in companies.items():
+        lines = _side_lines(block, side)
+        hours = sum(float(line.get("hours") or 0) for line in lines["projects"])
+        if hours <= 0:
+            continue
+        path = folder / side / week / _pay_pdf_name(side, shown, start, end, "Pay")
+        story = _pdf_heading(company, "Billing for Contractor Work", shown, start, end, body)
+        story.append(Paragraph("Helper / Paid to " + paid_to, ParagraphStyle("hp", fontName="Times-Roman", fontSize=10, leading=13)))
+        story.append(Spacer(1, 10))
+        story.extend(_pdf_work(lines, desc, with_assurity=True))
+        _save_pdf(path, story)
+        written.append(path)
     return written
 
 
@@ -1050,7 +1124,9 @@ def _hour_lines(person: dict, payroll: dict | None = None, start: date | None = 
         if str(person.get("flat_company") or "GC").upper() == "WD":
             return [], [dict(line, note="WD")], []
         return [line], [], []
-    if person.get("addon"):
+    if person.get("addon") and not (
+        _name_tokens(person.get("name") or "") & {"esias", "isaias"} and person.get("punches")
+    ):
         hours = float(person.get("should") or 0)
         return [], [], [{
             "label": person["name"],
@@ -1069,7 +1145,7 @@ def _hour_lines(person: dict, payroll: dict | None = None, start: date | None = 
         minutes = int(punch.get("minutes") or 0)
         day = punch.get("day") or start
         line_rate = rate
-        if payroll is not None and day is not None:
+        if payroll is not None and day is not None and not person.get("addon"):
             found = rate_for_week(payroll.get("rates") or {}, person["name"], day)
             if found is not None:
                 line_rate = found
@@ -1099,7 +1175,11 @@ def _is_wd_shop(job: str) -> bool:
 
 
 def _fold_shop_time(bucket: dict, rows: list[dict]) -> None:
-    """Shop time loads material for that day's first other WD job."""
+    """Shop time loads material for that day's first other WD job.
+
+    Reallocated shop hours stay on their own Pay PDF line. They are not merged
+    into the target project's regular hours.
+    """
     shop = [row for row in rows if row["shop"]]
     other = [row for row in rows if not row["shop"]]
     by_day: dict = defaultdict(list)
@@ -1112,7 +1192,15 @@ def _fold_shop_time(bucket: dict, rows: list[dict]) -> None:
             bucket[("Noble W&D shop time", row["rate"])] += row["minutes"]
             continue
         first = min(choices, key=lambda item: item["started"] or datetime.max)
-        bucket[(first["job"], row["rate"])] += row["minutes"]
+        label = _reallocated_label(first["job"], row["job"], row["day"])
+        bucket[(label, row["rate"])] += row["minutes"]
+
+
+def _reallocated_label(target: str, original: str, day) -> str:
+    """'<Target> (Reallocated from <Original>: shop time MM/DD)'."""
+    when = day.strftime("%m/%d") if hasattr(day, "strftime") else str(day or "").strip()
+    reason = f"shop time {when}".strip()
+    return f"{target} (Reallocated from {original}: {reason})"
 
 
 def _converted_lines(minutes_by_key: dict, target, rate, note: str = "") -> list[dict]:
@@ -1933,9 +2021,16 @@ def _helper_row(name: str, spec: dict, punches: list[dict], rate: float, rate_no
         "additional": 0.0,
         "addon": True,
         "paid_through": spec.get("paidThrough") or "",
-        "punches": [],
+        "punches": [_helper_punch(punch) for punch in punches],
         "rate_note": rate_note,
     }
+
+
+def _helper_punch(punch: dict) -> dict:
+    """Keep the host punch's job and company so Esias can be billed by project."""
+    copied = dict(punch)
+    copied["paid"] = bool(copied.get("minutes"))
+    return copied
 
 
 def _legacy_addon(spec: dict, punches: list[dict]) -> dict:
