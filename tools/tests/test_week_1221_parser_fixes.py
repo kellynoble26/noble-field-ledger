@@ -68,19 +68,28 @@ class OdometerPunctuationTest(unittest.TestCase):
 _SHOP_AND_SHOWROOM = """
 Job Detail Report
 Date Range: Monday, December 21, 2026 - Sunday, December 27, 2026
-Noble General Contracting LLC
-Noble W&D Shop
+Noble Kitchen & Bath
+Noble Windows & Doors LLC:Noble W&D
 Date Employee Task In Start Break End Break Break Total Out Total
 Mon 12/21/2026 Gomez, Andy General labor 7:00 AM — — — 9:23 AM 2:23
 Daily Total 2:23
+Noble General Contracting:Noble GC:Noble Showrooom
+Date Employee Task In Start Break End Break Break Total Out Total
+Wed 12/23/2026 Rosario, George Paint 8:52 AM — — — 3:09 PM 6:17
+Daily Total 6:17
+Noble General Contracting:Noble Office-4001 E Broadway Rd Suite B-11 Phx,
+Az 85040
+Date Employee Task In Start Break End Break Break Total Out Total
+Tue 12/22/2026 Soto Moya, Angel ESTIMATING 7:49 AM — — — 10:23 AM 2:34
+Daily Total 2:34
+Noble W&D Shop
+Date Employee Task In Start Break End Break Break Total Out Total
+Thu 12/24/2026 Havins, Eric General labor 7:00 AM — — — 8:00 AM 1:00
+Daily Total 1:00
 Noble Showroom
 Date Employee Task In Start Break End Break Break Total Out Total
-Tue 12/22/2026 Laush, Matthew General labor 8:00 AM — — — 10:00 AM 2:00
+Fri 12/25/2026 Laush, Matthew General labor 8:00 AM — — — 10:00 AM 2:00
 Daily Total 2:00
-Noble Windows & Doors LLC
-Date Employee Task In Start Break End Break Break Total Out Total
-Wed 12/23/2026 Havins, Eric General labor 7:00 AM — — — 3:00 PM 8:00
-Daily Total 8:00
 """
 
 
@@ -89,17 +98,22 @@ class NobleJobHeaderTest(unittest.TestCase):
 
     def test_shop_and_showroom_headings_stay_on_the_punches(self):
         rows = parse_job_detail(_SHOP_AND_SHOWROOM)
-        by_name = {(row["EmployeeFName"], row["EmployeeLName"]): row for row in rows}
-        andy = by_name[("Andy", "Gomez")]
-        matt = by_name[("Matthew", "Laush")]
-        eric = by_name[("Eric", "Havins")]
-        self.assertEqual(andy["Customer: Job"], "Noble W&D Shop")
+        by_key = {(row["EmployeeFName"], row["EmployeeLName"], row["Start"][:10]): row for row in rows}
+        andy = by_key[("Andy", "Gomez", "12/21/2026")]
+        george = by_key[("George", "Rosario", "12/23/2026")]
+        angel = by_key[("Angel", "Soto Moya", "12/22/2026")]
+        eric = by_key[("Eric", "Havins", "12/24/2026")]
+        matt = by_key[("Matthew", "Laush", "12/25/2026")]
+        self.assertEqual(andy["Customer: Job"], "Noble Windows & Doors LLC:Noble W&D")
+        self.assertEqual(george["Customer: Job"], "Noble General Contracting:Noble GC:Noble Showrooom")
+        self.assertIn("Noble Office", angel["Customer: Job"])
+        self.assertEqual(eric["Customer: Job"], "Noble W&D Shop")
         self.assertEqual(matt["Customer: Job"], "Noble Showroom")
         self.assertTrue(_wd(andy["Customer: Job"], "Andy Gomez", {}))
+        self.assertTrue(_wd(eric["Customer: Job"], "Eric Havins", {"alwaysWd": ["Eric Havins"]}))
+        self.assertFalse(_wd(george["Customer: Job"], "George Rosario", {}))
         self.assertFalse(_wd(matt["Customer: Job"], "Matthew Laush", {}))
-        # Other Noble banners stay report chrome, so they do not become the job.
-        self.assertNotIn("Noble Windows", eric["Customer: Job"])
-        self.assertNotEqual(eric["Customer: Job"], "Noble General Contracting LLC")
+        self.assertNotEqual(andy["Customer: Job"], "Noble Kitchen & Bath")
 
     def test_warehouse_heading_is_still_kept(self):
         text = (

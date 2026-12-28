@@ -672,14 +672,19 @@ def claim_new_file(path: Path) -> Path:
             number += 1
 
 
-_KEEP_NOBLE_JOB = re.compile(r"^Noble\s+(?:W\s*&\s*D\s+Shop|Showroom)\b", re.I)
+# ClockShark Job Detail headings start with the company, then the job:
+# "Noble Windows & Doors LLC:Noble W&D" and "Noble General Contracting:Noble GC:Noble Showrooom".
+_KEEP_NOBLE_JOB = re.compile(
+    r"Noble\s+W\s*&\s*D(?:\s+Shop)?\b|Noble\s+Showro+m\b|Noble\s+Office\b",
+    re.I,
+)
 
 
 def _job_detail_noise(line: str) -> bool:
     if not line:
         return True
     # Company banners that start with "Noble " are report chrome, except the
-    # warehouse and the two shop headings that are real jobs.
+    # warehouse, shop, showroom, and office headings that are real jobs.
     noble_banner = (
         line.startswith("Noble ")
         and "warehouse" not in line.casefold()
@@ -699,7 +704,7 @@ def _job_detail_noise(line: str) -> bool:
 def _kept_job_heading(line: str) -> bool:
     folded = line.casefold()
     return (
-        "warehouse" in folded and line.startswith("Noble ")
+        ("warehouse" in folded and line.startswith("Noble "))
         or bool(_KEEP_NOBLE_JOB.search(line))
     )
 
