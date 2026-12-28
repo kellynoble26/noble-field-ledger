@@ -672,11 +672,21 @@ def claim_new_file(path: Path) -> Path:
             number += 1
 
 
+_KEEP_NOBLE_JOB = re.compile(r"^Noble\s+(?:W\s*&\s*D\s+Shop|Showroom)\b", re.I)
+
+
 def _job_detail_noise(line: str) -> bool:
     if not line:
         return True
+    # Company banners that start with "Noble " are report chrome, except the
+    # warehouse and the two shop headings that are real jobs.
+    noble_banner = (
+        line.startswith("Noble ")
+        and "warehouse" not in line.casefold()
+        and not _KEEP_NOBLE_JOB.search(line)
+    )
     return (
-        (line.startswith("Noble ") and "warehouse" not in line.casefold())
+        noble_banner
         or line.startswith("Job Detail")
         or line.startswith("Date Range:")
         or line.startswith("Generated:")
@@ -686,11 +696,24 @@ def _job_detail_noise(line: str) -> bool:
     )
 
 
+def _kept_job_heading(line: str) -> bool:
+    folded = line.casefold()
+    return (
+        "warehouse" in folded and line.startswith("Noble ")
+        or bool(_KEEP_NOBLE_JOB.search(line))
+    )
+
+
 def _skip_total_block(lines: list[str], index: int) -> int:
     index += 1
     while index < len(lines):
         line = lines[index].strip()
-        if _shift_starts(line) or line.startswith("Date Employee") or (line and not _total_line(line) and ":" in line and not re.search(r"\d{1,2}:\d{2}$", line)):
+        if (
+            _shift_starts(line)
+            or line.startswith("Date Employee")
+            or _kept_job_heading(line)
+            or (line and not _total_line(line) and ":" in line and not re.search(r"\d{1,2}:\d{2}$", line))
+        ):
             break
         if _shift_starts(line):
             break

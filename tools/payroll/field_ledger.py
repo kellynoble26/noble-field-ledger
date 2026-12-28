@@ -42,8 +42,11 @@ GC26_RE = re.compile(r"26\s*-\s*GC", re.I)
 _WD_SHOP = re.compile(r"noble\s+(?:w\s*&\s*d|windows)", re.I)
 _SPECIFIC_WD_JOB = re.compile(r"26\s*-\s*wd|wd\s*-\s*\d", re.I)
 MILE_RE = re.compile(r"(?<![\d.])(\d{1,4}(?:\.\d+)?)\s*miles?\b", re.I)
-PAIR_RE = re.compile(r"(?<![\d.])(\d{5,6})\s*[-–—]\s*(\d{5,6})(?!\d)")
-SINGLE_RE = re.compile(r"(?<![\d.])(\d{5,6})(?!\d)")
+# Six-digit odometer readings may sit against punctuation with no space
+# (Matthew Laush, Tue 12/22: "office.301506"). A digit or a decimal fraction
+# still does not start or end a reading.
+PAIR_RE = re.compile(r"(?<!\d)(?<!\d\.)(\d{5,6})\s*[-–—]\s*(\d{5,6})(?!\d)(?!\.\d)")
+SINGLE_RE = re.compile(r"(?<!\d)(?<!\d\.)(\d{5,6})(?!\d)(?!\.\d)")
 BONUS_RE = re.compile(r"\$(\d+(?:\.\d{1,2})?)\s*bonus\b", re.I)
 
 
@@ -685,7 +688,7 @@ def _mileage_days(punches: list[dict]) -> list[dict]:
         if day is not None:
             grouped[day].append(punch)
     rows = []
-    bare = re.compile(r"(?<![\d.])(\d{6})(?!\d)")
+    bare = re.compile(r"(?<!\d)(?<!\d\.)(\d{6})(?!\d)(?!\.\d)")
     for day in sorted(grouped):
         items = sorted(grouped[day], key=lambda item: item.get("started") or datetime.min)
         pairs = []
