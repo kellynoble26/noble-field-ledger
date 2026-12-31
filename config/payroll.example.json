@@ -51,5 +51,12 @@
   ],
   "aliases": {
     "Example Alias": "Example Contractor"
-  }
+  },
+  "asideHosts": [
+    {
+      "name": "Manuel Chaparro",
+      "rate": 42.50,
+      "helpers": ["Manny's Helper 1", "Manny's Helper 2"]
+    }
+  ]
 }

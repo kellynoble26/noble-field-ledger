@@ -1181,5 +1181,124 @@ Notes: helper on site
 
 
 
+class ManuelHelpersAsideTest(unittest.TestCase):
+    def _payroll(self) -> dict:
+        payroll = _sample_payroll()
+        payroll["rates"] = {
+            "Manuel Chaparro": 42.50,
+            "Manny's Helper 1": 42.50,
+            "Manny's Helper 2": 42.50,
+            "Ada Sample": 10,
+        }
+        payroll["asideHosts"] = [{
+            "name": "Manuel Chaparro",
+            "rate": 42.50,
+            "helpers": ["Manny's Helper 1", "Manny's Helper 2"],
+        }]
+        return payroll
+
+    def test_helpers_sit_under_manuel_and_stay_out_of_pay_totals(self):
+        from payroll.field_ledger import build_review, render_review
+
+        text = """
+Job Detail Report
+Date Range: Monday, December 14, 2026 - Sunday, December 20, 2026
+Lawton
+Date Employee Task In Start Break End Break Break Total Out Total
+Mon
+12/14/2026
+Sample,
+Ada
+Hang
+8:00 AM — — — 9:00 AM 1:00
+Mon
+12/14/2026
+Chaparro,
+Manuel
+Paint
+9:30 AM — — — 12:50 PM 3:20
+Notes: Forgot to clock in time in 9:30 me and one guy
+Wed
+12/16/2026
+Chaparro,
+Manuel
+Paint
+9:30 AM — — — 12:22 PM 2:52
+Notes: Me and one guy start time 9:30 am
+"""
+        review = build_review(text, "", self._payroll(), date(2026, 12, 14), date(2026, 12, 20))
+        names = [person["name"] for person in review["people"]]
+        self.assertNotIn("Manuel Chaparro", names)
+        self.assertNotIn("Manny's Helper 1", names)
+        self.assertEqual(review["summary"]["Week"]["hours"], 1.0)
+        aside = [group["name"] for group in review["aside"]]
+        manuel = aside.index("Manuel Chaparro")
+        self.assertEqual(aside[manuel + 1], "Manny's Helper 1")
+        self.assertEqual(aside[manuel + 2], "Manny's Helper 2")
+        host = review["aside"][manuel]
+        helper1 = review["aside"][manuel + 1]
+        helper2 = review["aside"][manuel + 2]
+        self.assertEqual(host["raw"], "6:12")
+        self.assertEqual(host["converted"], 6.2)
+        self.assertEqual(host["wages"], 263.50)
+        self.assertEqual(helper1["raw"], "6:12")
+        self.assertEqual(helper1["converted"], 6.2)
+        self.assertEqual(helper1["wages"], 263.50)
+        self.assertEqual(helper2["raw"], "0:00")
+        self.assertEqual(helper2["converted"], 0.0)
+        self.assertEqual(helper2["wages"], 0.0)
+        page = render_review(review, NOW)
+        self.assertIn("Manny&#x27;s Helper 1", page)
+        self.assertIn("$42.50", page)
+        self.assertIn("$263.50", page)
+        self.assertNotIn("employee", page.lower())
+
+    def test_two_helpers_and_zero_hour_week(self):
+        from payroll.field_ledger import build_review
+
+        text = """
+Job Detail Report
+Date Range: Monday, December 7, 2026 - Sunday, December 13, 2026
+Lawton
+Date Employee Task In Start Break End Break Break Total Out Total
+Mon
+12/07/2026
+Chaparro,
+Manuel
+Paint
+8:20 AM — — — 4:27 PM 8:07
+Notes: Got here at 7:30 Me and 2 guys
+Tue
+12/08/2026
+Chaparro,
+Manuel
+Paint
+6:32 AM — — — 4:18 PM 9:46
+Notes: Me +1 worker
+Wed
+12/09/2026
+Chaparro,
+Manuel
+Paint
+7:00 AM — — — 4:02 PM 9:02
+Notes: Start time was at 7 am me and 2guys
+"""
+        review = build_review(text, "", self._payroll(), date(2026, 12, 7), date(2026, 12, 13))
+        by_name = {group["name"]: group for group in review["aside"]}
+        self.assertEqual(by_name["Manuel Chaparro"]["raw"], "26:55")
+        self.assertEqual(by_name["Manuel Chaparro"]["converted"], 26.9)
+        self.assertEqual(by_name["Manuel Chaparro"]["wages"], 1143.25)
+        self.assertEqual(by_name["Manny's Helper 1"]["raw"], "26:55")
+        self.assertEqual(by_name["Manny's Helper 1"]["wages"], 1143.25)
+        self.assertEqual(by_name["Manny's Helper 2"]["raw"], "17:09")
+        self.assertEqual(by_name["Manny's Helper 2"]["converted"], 17.1)
+        self.assertEqual(by_name["Manny's Helper 2"]["wages"], 726.75)
+        empty = build_review(_JOB, "", self._payroll(), date(2026, 12, 21), date(2026, 12, 27))
+        empty_names = [group["name"] for group in empty["aside"]]
+        self.assertEqual(empty_names[:3], ["Manuel Chaparro", "Manny's Helper 1", "Manny's Helper 2"])
+        self.assertTrue(all(group["raw"] == "0:00" for group in empty["aside"] if "Manny" in group["name"] or group["name"] == "Manuel Chaparro"))
+        self.assertNotIn("Manuel Chaparro", [person["name"] for person in empty["people"]])
+
+
 if __name__ == "__main__":
     unittest.main()

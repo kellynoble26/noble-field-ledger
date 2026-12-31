@@ -106,6 +106,7 @@ def _empty_payroll() -> dict:
         "weeklyBonus": {"label": "Thanksgiving bonus", "amount": 0, "includeNoHours": []},
         "oneOff": [],
         "aliases": {},
+        "asideHosts": [],
     }
 
 
@@ -127,6 +128,8 @@ def _merge(base: dict, raw: dict) -> None:
         base["weeklyBonus"].update(raw["weeklyBonus"])
     if isinstance(raw.get("oneOff"), list):
         base["oneOff"] = list(raw["oneOff"])
+    if isinstance(raw.get("asideHosts"), list):
+        base["asideHosts"] = list(raw["asideHosts"])
 
 
 def _fold_hyphen(name: str) -> str:
@@ -951,10 +954,10 @@ def _write_payment_report(sheet, review: dict, blocks: list[dict], gc_refs: list
         sheet.cell(row, 1, "No contractors in this section.")
         row += 1
     else:
-        sheet.cell(row, 1, "These contractors are paid manually. Their hours are not in the totals above.")
+        sheet.cell(row, 1, "These contractors are paid manually. Their hours and wages are not in the totals above.")
         row += 1
         for group in aside:
-            sheet.cell(row, 1, _say_contractor(group.get("name") or ""))
+            sheet.cell(row, 1, _aside_summary_line(group))
             row += 1
     row += 1
     sheet.cell(
@@ -1196,9 +1199,9 @@ def _aside_rows(aside: list[dict]) -> list[list]:
         rows.append([("text", "No contractors in this section.")])
         return rows
     for group in aside:
+        rows.append([("text", _aside_summary_line(group))])
         punches = group.get("punches") or []
         if not punches:
-            rows.append([("text", _say_contractor(group.get("name") or ""))])
             continue
         for punch in punches:
             day = punch["day"].strftime("%m/%d") if hasattr(punch.get("day"), "strftime") else ""
@@ -1216,6 +1219,17 @@ def _aside_rows(aside: list[dict]) -> list[list]:
             )
             rows.append([("text", _say_contractor(text))])
     return rows
+
+
+def _aside_summary_line(group: dict) -> str:
+    name = _say_contractor(group.get("name") or "")
+    raw = group.get("raw") or "0:00"
+    converted = float(group.get("converted") or 0)
+    rate = float(group.get("rate") or 0)
+    wages = float(group.get("wages") or 0)
+    if rate:
+        return f"{name}  {raw}  converted {converted:.1f}  {money(rate)}/hr  {money(wages)}  (not in pay totals)"
+    return f"{name}  {raw}  converted {converted:.1f}  (not in pay totals)"
 
 
 def _say_contractor(text: str) -> str:
@@ -1571,8 +1585,135 @@ def _people(punches: list[dict], payroll: dict, start: date, sheet: dict[str, in
             people.append(_no_hours(name, bonus_amount))
     people.sort(key=lambda person: (person["addon"], person["name"]))
     people = _helpers_under_host(people)
-    aside = sorted(aside, key=lambda item: item["name"])
+    aside, host_flags = _aside_with_helpers(aside, payroll, start)
+    flags.extend(host_flags)
     return people, aside, missing, flags
+
+
+_MANUEL_HOST = {
+    "name": "Manuel Chaparro",
+    "rate": 42.50,
+    "helpers": ["Manny's Helper 1", "Manny's Helper 2"],
+}
+_TWO_HELPERS = re.compile(r"\b(?:2|two)\s*guys?\b|\b2guys\b", re.I)
+_ONE_HELPER = re.compile(r"\+\s*1\s*worker|\b(?:1|one)\s*(?:guy|worker)\b", re.I)
+_HELPER_NC = re.compile(r"\bn/?c\b|no charge", re.I)
+
+
+def _aside_host_specs(payroll: dict) -> list[dict]:
+    """Manuel Chaparro stays in Not in pay totals, with helpers listed under him."""
+    specs = payroll.get("asideHosts")
+    if isinstance(specs, list) and specs:
+        return [item for item in specs if isinstance(item, dict) and item.get("name")]
+    return [dict(_MANUEL_HOST)]
+
+
+def _helper_count(note: str) -> int | None:
+    """How many of Manuel's helpers worked this punch. None means the note is unclear."""
+    text = note or ""
+    two = bool(_TWO_HELPERS.search(text))
+    one = bool(_ONE_HELPER.search(text))
+    if two and _HELPER_NC.search(text):
+        return None
+    if two:
+        return 2
+    if one:
+        return 1
+    return 0
+
+
+def _aside_rate(name: str, spec: dict, payroll: dict, start: date) -> float:
+    rates = {str(key): value for key, value in (payroll.get("rates") or {}).items()}
+    found = rate_for_week(rates, name, start, payroll.get("aliases"))
+    if found is not None:
+        return float(found)
+    if spec.get("rate") not in (None, ""):
+        return float(spec["rate"])
+    return 0.0
+
+
+def _aside_group(name: str, punches: list[dict], rate: float, *, helper: bool = False, host: str = "") -> dict:
+    minutes = sum(int(punch.get("minutes") or 0) for punch in punches)
+    converted = tenth_once(minutes) if minutes else 0.0
+    wages = q2(converted * rate) if rate else 0.0
+    return {
+        "name": name,
+        "punches": punches,
+        "raw": hmm(minutes) if minutes else "0:00",
+        "minutes": minutes,
+        "converted": converted,
+        "rate": rate,
+        "wages": wages,
+        "helper": helper,
+        "paid_through": host,
+        "host": bool(host) is False and helper is False,
+    }
+
+
+def _aside_with_helpers(aside: list[dict], payroll: dict, start: date) -> tuple[list[dict], list[str]]:
+    """Keep Manuel and his helpers in Not in pay totals, listed like Esias under Angel, even at 0 hours."""
+    flags: list[str] = []
+    specs = _aside_host_specs(payroll)
+    host_names = {str(spec["name"]) for spec in specs}
+    helper_names = {
+        str(helper)
+        for spec in specs
+        for helper in (spec.get("helpers") or [])
+        if helper
+    }
+    by_name = {group["name"]: group for group in aside}
+    built: list[dict] = []
+    for spec in specs:
+        host = str(spec["name"])
+        host_punches = list((by_name.get(host) or {}).get("punches") or [])
+        helper_punches: dict[str, list[dict]] = {str(name): [] for name in (spec.get("helpers") or [])}
+        helpers = [str(name) for name in (spec.get("helpers") or []) if name]
+        for punch in host_punches:
+            count = _helper_count(punch.get("note") or "")
+            if count is None:
+                flags.append(
+                    f"{host} {punch['day'].strftime('%m/%d')} {punch.get('in') or ''}–{punch.get('out') or ''}: "
+                    "the note names helpers and also says no charge. NEEDS_KELLY. Helper hours were not guessed."
+                )
+                continue
+            for index, helper in enumerate(helpers):
+                if count > index:
+                    copy = dict(punch)
+                    copy["name"] = helper
+                    note = punch.get("note") or ""
+                    copy["note"] = f"Same time as {host}." + (f" {note}" if note else "")
+                    helper_punches[helper].append(copy)
+        host_rate = _aside_rate(host, spec, payroll, start)
+        built.append(_aside_group(host, host_punches, host_rate))
+        for helper in helpers:
+            built.append(
+                _aside_group(
+                    helper,
+                    helper_punches.get(helper) or [],
+                    _aside_rate(helper, spec, payroll, start),
+                    helper=True,
+                    host=host,
+                )
+            )
+    others = [
+        _aside_group(group["name"], list(group.get("punches") or []), 0.0)
+        for group in aside
+        if group["name"] not in host_names and group["name"] not in helper_names
+    ]
+    others.sort(key=lambda item: item["name"].casefold())
+    ordered: list[dict] = []
+    host_block = {item["name"]: item for item in built}
+    names = sorted({item["name"] for item in others} | host_names, key=str.casefold)
+    other_by_name = {item["name"]: item for item in others}
+    for name in names:
+        if name in host_names:
+            ordered.append(host_block[name])
+            spec = next(item for item in specs if str(item["name"]) == name)
+            for helper in spec.get("helpers") or []:
+                ordered.append(host_block[str(helper)])
+        elif name in other_by_name:
+            ordered.append(other_by_name[name])
+    return ordered, flags
 
 
 def _helpers_under_host(people: list[dict]) -> list[dict]:
@@ -2305,9 +2446,32 @@ def _person_section(person: dict, start: date) -> str:
 def _aside_section(aside: list[dict], start: date) -> str:
     if not aside:
         return "<h2>Not in pay totals</h2><p>No contractors in this section.</p>"
+    summary = []
     rows = []
     for group in aside:
-        for punch in group["punches"]:
+        rate = float(group.get("rate") or 0)
+        summary.append(
+            "<tr><td>"
+            + html.escape(group.get("name") or "")
+            + "</td><td class='num'>"
+            + html.escape(group.get("raw") or "0:00")
+            + "</td><td class='num'>"
+            + f"{float(group.get('converted') or 0):.1f}"
+            + "</td><td class='num'>"
+            + (money(rate) if rate else "—")
+            + "</td><td class='num'>"
+            + (money(group.get("wages") or 0) if rate else "—")
+            + "</td></tr>"
+        )
+        punches = group.get("punches") or []
+        if not punches:
+            rows.append(
+                "<tr><td>"
+                + html.escape(group.get("name") or "")
+                + "</td><td></td><td></td><td></td><td class='num'>0:00</td><td></td><td></td><td></td></tr>"
+            )
+            continue
+        for punch in punches:
             rows.append(
                 "<tr><td>"
                 + "</td><td>".join(
@@ -2318,7 +2482,13 @@ def _aside_section(aside: list[dict], start: date) -> str:
             )
     return (
         "<h2>Not in pay totals</h2>"
-        "<p>These hours stay out of every pay table, total, and net. The rate is zero.</p>"
+        "<p>These hours stay out of every pay table, total, and net. "
+        "Manuel Chaparro and his helpers are listed here with wages at their rate. "
+        "Those wages stay out of the company totals.</p>"
+        "<table><thead><tr><th>Contractor</th><th>Raw</th><th>Converted</th><th>Rate</th><th>Wages</th>"
+        "</tr></thead><tbody>"
+        + "".join(summary)
+        + "</tbody></table>"
         "<table><thead><tr><th>Contractor</th><th>Day</th><th>In</th><th>Out</th><th>Raw</th>"
         "<th>Job</th><th>Task</th><th>Notes</th></tr></thead><tbody>"
         + "".join(rows)
